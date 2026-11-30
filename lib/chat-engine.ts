@@ -2148,6 +2148,7 @@ export async function generateOfflineChatCompletion(
 async function generateNativeChatCompletion(
     params: {
         session: ChatSession;
+        history: ChatMessage[];
         llmMessages: LLMMessage[];
         character: Character;
         config: ApiConfig;
@@ -2159,7 +2160,7 @@ async function generateNativeChatCompletion(
         bailoutRef: ReplyBailoutRef;
     },
 ): Promise<ChatCompletionResult> {
-    const { session, llmMessages, character, config, preset, regexes, userIdentity, options, callbacks, bailoutRef } = params;
+    const { session, history, llmMessages, character, config, preset, regexes, userIdentity, options, callbacks, bailoutRef } = params;
     const enabledTools = getEnabledTools(options?.appId ?? "chat");
     const requestAppTags = mergeAppTags(options?.appTags, options?.promptProfile?.appTags, options?.appId ?? "chat");
     const persistedSession = loadChatSessions().find(item => item.id === session.id);
@@ -2259,8 +2260,22 @@ async function generateNativeChatCompletion(
             // 无工具调用的最终轮：把解析到的思维链先交给回调（先于 onTextPart，与非原生路径一致）
             // 标签解析开启时已在上方用标签思维链覆盖，此处不再重复喂原生
             if (result.reasoning && !onlineThinkingEnabled) callbacks?.onReasoning?.(result.reasoning);
-            await callbacks?.onTextPart?.(afterActionStrip);
-            parts.push({ text: afterActionStrip });
+            let finalOutput = afterActionStrip;
+            const statusConfig = getStatusRegionConfig(session.id);
+            const usesNativeStatus = statusConfig.mode !== "off" && !isCustomStatusRegionActive(statusConfig);
+            if (!session.isGroup && (options?.appId ?? "chat") === "chat" && usesNativeStatus) {
+                finalOutput = await ensureNativeStatusEnvelope({
+                    rawText: afterActionStrip,
+                    character,
+                    config,
+                    history,
+                    previousState: getLatestCharacterStateValues(character.id),
+                    signal: options?.signal,
+                });
+                throwIfAborted(options?.signal);
+            }
+            await callbacks?.onTextPart?.(finalOutput);
+            parts.push({ text: finalOutput });
             if (bailoutRef.shortcutHandles.length > 0) bailoutRef.shortcutCompleted = true;
             break;
         }
@@ -2756,6 +2771,7 @@ async function generateChatCompletionCore(
     if (toolsEnabled && nativeToolProtocolForConfig(config) && getEnabledTools(options?.appId ?? "chat").length > 0) {
         return generateNativeChatCompletion({
             session,
+            history,
             llmMessages,
             character,
             config,
@@ -3059,6 +3075,19 @@ async function generateChatCompletionCore(
                     }
                     // 剔除预设配置的文本片段（<思考结束> 等残留标签）
                     finalOutput = stripPresetTexts(finalOutput, preset);
+                    const statusConfig = getStatusRegionConfig(session.id);
+                    const usesNativeStatus = statusConfig.mode !== "off" && !isCustomStatusRegionActive(statusConfig);
+                    if (!session.isGroup && (options?.appId ?? "chat") === "chat" && usesNativeStatus) {
+                        finalOutput = await ensureNativeStatusEnvelope({
+                            rawText: finalOutput,
+                            character,
+                            config,
+                            history,
+                            previousState: getLatestCharacterStateValues(character.id),
+                            signal: options?.signal,
+                        });
+                        throwIfAborted(options?.signal);
+                    }
                     await callbacks?.onTextPart?.(finalOutput);
                     parts.push({ text: finalOutput });
                     if (bailoutRef.shortcutHandles.length > 0) bailoutRef.shortcutCompleted = true;
