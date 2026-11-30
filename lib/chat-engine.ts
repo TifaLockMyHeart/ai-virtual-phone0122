@@ -36,7 +36,7 @@ import {
 } from "./settings-storage";
 import { assemblePromptPayload, applyOutputRegex, type LLMMessage, type LLMContentPart } from "./llm-prompt-assembler";
 import { MacroEngine, postProcessTrim } from "./macro-engine";
-import { getStatusRegionConfig, resolveStatusRegionSection, resolveStatusRegionExampleLine, resolveStatusRegionComposition, resolveStatusRegionFullExample } from "./chat-status-region";
+import { getStatusRegionConfig, isCustomStatusRegionActive, resolveStatusRegionSection, resolveStatusRegionExampleLine, resolveStatusRegionComposition, resolveStatusRegionFullExample } from "./chat-status-region";
 import {
     buildProviderDebugMessages,
     buildProviderRequest,
@@ -54,6 +54,7 @@ import {
 } from "./llm-provider-adapter";
 import { setDebugPromptSnapshot, type DebugPromptSnapshot } from "./debug-store";
 import { extractFinishReason } from "./api-helpers";
+import { parseAIResponse } from "./rich-message-parser";
 import { fetchLlmPayload } from "./llm-http";
 import { loadMemoryConfig, incrementEventCounter } from "./memory-storage";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
@@ -945,13 +946,15 @@ export async function sendLLMRequest(
         followUpCount?: number;
         debugSessionId?: string;
         signal?: AbortSignal;
+        /** Optional per-call output cap. Used by small repair calls without changing the user preset. */
+        maxTokens?: number;
     },
 ): Promise<string> {
     const pluginPurpose = options?.appId ?? "chat";
     const afterPlugins = await applyChatPluginLlmRequest(preset, messages, pluginPurpose, options?.debugSessionId);
     const effectivePreset = afterPlugins.preset;
     const requestMessages = toLlmRequestMessages(afterPlugins.messages);
-    const request = buildProviderRequest(config, effectivePreset, requestMessages);
+    const request = buildProviderRequest(config, effectivePreset, requestMessages, { maxTokens: options?.maxTokens });
     publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion" });
     const requestBodyJson = JSON.stringify(request.body);
     const requestBodySize = requestBodyJson.length;
@@ -2522,6 +2525,136 @@ async function registerShortcutContinuation(
     return true;
 }
 
+
+const REQUIRED_NATIVE_STATE_NAMES = ["好感度", "占有欲", "焦虑值"] as const;
+
+/**
+ * Normalize common model variations before metadata validation. This is intentionally
+ * conservative: it only rewrites explicit status/inner tags and never invents prose.
+ */
+function normalizeNativeStatusEnvelope(rawText: string): string {
+    let text = rawText
+        .replace(/[【［]\s*内心\s*[】］]/g, "[内心]")
+        .replace(/[【［]\s*[\\/／]\s*内心\s*[】］]/g, "[/内心]")
+        .replace(/<\s*内心\s*>/gi, "[内心]")
+        .replace(/<\s*[\\/／]\s*内心\s*>/gi, "[/内心]")
+        .replace(/\[\s*内心\s*\]/g, "[内心]")
+        .replace(/\[\s*[\\/／]\s*内心\s*\]/g, "[/内心]")
+        .replace(/[【［]\s*(好感度|占有欲|焦虑值)\s*[：:]\s*(\d+(?:\.\d+)?)\s*[】］]/g, "[$1:$2]");
+
+    // A frequent partial-format failure is an opening [内心] followed by one blank-line
+    // separated chat body but no closing tag. Close only at that safe boundary.
+    const openAt = text.indexOf("[内心]");
+    if (openAt >= 0 && text.indexOf("[/内心]", openAt + 4) < 0) {
+        const afterOpen = openAt + "[内心]".length;
+        const boundary = text.slice(afterOpen).search(/\n\s*\n/);
+        if (boundary >= 0) {
+            const closeAt = afterOpen + boundary;
+            text = text.slice(0, closeAt).trimEnd() + "[/内心]" + text.slice(closeAt);
+        }
+    }
+    return text;
+}
+
+function nativeStatusMetadataIsComplete(text: string): boolean {
+    const parsed = parseAIResponse(text, []);
+    if (!parsed.innerMonologue.trim()) return false;
+    const names = new Set(parsed.freshStateValues.map(item => item.name));
+    return REQUIRED_NATIVE_STATE_NAMES.every(name => names.has(name));
+}
+
+function compactRepairContext(text: string, maxChars: number): string {
+    const trimmed = text.trim();
+    if (trimmed.length <= maxChars) return trimmed;
+    return trimmed.slice(trimmed.length - maxChars);
+}
+
+/**
+ * Keep normal chat at one request. Only when the model omitted required native
+ * metadata do we make one small repair request, then merge that metadata back into
+ * the untouched visible reply. If repair also fails, deterministic placeholders
+ * keep the panel renderable without another retry.
+ */
+async function ensureNativeStatusEnvelope(input: {
+    rawText: string;
+    character: Character;
+    config: ApiConfig;
+    history: ChatMessage[];
+    previousState: ReturnType<typeof getLatestCharacterStateValues>;
+    signal?: AbortSignal;
+}): Promise<string> {
+    const normalized = normalizeNativeStatusEnvelope(input.rawText);
+    if (nativeStatusMetadataIsComplete(normalized)) return normalized;
+
+    const originalParsed = parseAIResponse(normalized, []);
+    const lastUserText = [...input.history]
+        .reverse()
+        .find(message => message.role === "user")
+        ?.content ?? "";
+    const previousStateText = input.previousState.length > 0
+        ? input.previousState.map(item => `[${item.name}:${item.value}]`).join("")
+        : "[好感度:0][占有欲:0][焦虑值:0]";
+
+    let repairedText = "";
+    try {
+        const repairMessages: LLMMessage[] = [
+            {
+                role: "system",
+                content: [
+                    "你是聊天元数据修复器。根据角色设定、最近对话和已经生成的回复，只补齐状态值与内心独白。",
+                    "只允许输出以下两行，不得复述或改写聊天正文，不得输出解释、Markdown或其他标签：",
+                    "[好感度:0-100][占有欲:0-100][焦虑值:0-100]",
+                    "[内心]符合角色第一人称、没有说出口的简短真实想法[/内心]",
+                ].join("\n"),
+            },
+            {
+                role: "user",
+                content: [
+                    `角色：${input.character.name}`,
+                    `角色设定：${compactRepairContext(input.character.persona || "", 1600)}`,
+                    `角色性格：${compactRepairContext(input.character.personality || "", 1000)}`,
+                    `上一轮状态：${previousStateText}`,
+                    `用户最后一句：${compactRepairContext(lastUserText, 800)}`,
+                    `角色已经生成的回复：${compactRepairContext(stripStateAndInnerForPrompt(normalized), 1800)}`,
+                ].join("\n"),
+            },
+        ];
+        repairedText = await sendLLMRequest(
+            input.config,
+            null,
+            repairMessages,
+            [],
+            { characterName: `状态栏修复·${input.character.name}` },
+            {
+                skipOutputRegex: true,
+                appId: "chat_status_repair",
+                debugSessionId: input.history[0]?.sessionId,
+                signal: input.signal,
+                maxTokens: 220,
+            },
+        );
+    } catch (error) {
+        if (input.signal?.aborted) throw error;
+        console.warn("[ChatEngine] Native status repair failed:", error);
+    }
+
+    const repaired = parseAIResponse(normalizeNativeStatusEnvelope(repairedText), []);
+    const originalValues = new Map(originalParsed.freshStateValues.map(item => [item.name, item.value]));
+    const repairedValues = new Map(repaired.freshStateValues.map(item => [item.name, item.value]));
+    const previousValues = new Map(input.previousState.map(item => [item.name, item.value]));
+    const stateLine = REQUIRED_NATIVE_STATE_NAMES
+        .map(name => `[${name}:${originalValues.get(name) ?? repairedValues.get(name) ?? previousValues.get(name) ?? 0}]`)
+        .join("");
+    const inner = originalParsed.innerMonologue.trim()
+        || repaired.innerMonologue.trim()
+        || "……";
+    const visibleBody = stripStateAndInnerForPrompt(normalized);
+
+    return [stateLine, `[内心]${inner}[/内心]`, visibleBody]
+        .filter(Boolean)
+        .join("\n\n");
+}
+
 export async function generateChatCompletion(
     session: ChatSession,
     history: ChatMessage[],
@@ -2703,8 +2836,22 @@ async function generateChatCompletionCore(
         // No tool activity — final round
         if (toolFetches.length === 0 && toolCalls.length === 0) {
             throwIfAborted(options?.signal);
-            await callbacks?.onTextPart?.(afterActionStrip);
-            parts.push({ text: afterActionStrip });
+            let finalOutput = afterActionStrip;
+            const statusConfig = getStatusRegionConfig(session.id);
+            const usesNativeStatus = statusConfig.mode !== "off" && !isCustomStatusRegionActive(statusConfig);
+            if (!session.isGroup && (options?.appId ?? "chat") === "chat" && usesNativeStatus) {
+                finalOutput = await ensureNativeStatusEnvelope({
+                    rawText: afterActionStrip,
+                    character,
+                    config,
+                    history,
+                    previousState: getLatestCharacterStateValues(character.id),
+                    signal: options?.signal,
+                });
+                throwIfAborted(options?.signal);
+            }
+            await callbacks?.onTextPart?.(finalOutput);
+            parts.push({ text: finalOutput });
             if (bailoutRef.shortcutHandles.length > 0) bailoutRef.shortcutCompleted = true;
             break;
         }
