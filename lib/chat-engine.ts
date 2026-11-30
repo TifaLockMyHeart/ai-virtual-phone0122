@@ -2591,9 +2591,14 @@ async function ensureNativeStatusEnvelope(input: {
         .reverse()
         .find(message => message.role === "user")
         ?.content ?? "";
+    const recentDialogue = input.history
+        .filter(message => message.role === "user" || message.role === "assistant")
+        .slice(-6)
+        .map(message => `${message.role === "user" ? "用户" : input.character.name}：${message.content}`)
+        .join("\n");
     const previousStateText = input.previousState.length > 0
         ? input.previousState.map(item => `[${item.name}:${item.value}]`).join("")
-        : "[好感度:0][占有欲:0][焦虑值:0]";
+        : "无已保存状态（这不代表数值为0；请按角色与用户已经建立的关系直接估算当前绝对值）";
 
     let repairedText = "";
     try {
@@ -2601,7 +2606,9 @@ async function ensureNativeStatusEnvelope(input: {
             {
                 role: "system",
                 content: [
-                    "你是聊天元数据修复器。根据角色设定、最近对话和已经生成的回复，只补齐状态值与内心独白。",
+                    "你是聊天元数据修复器。根据角色设定、既有关系、最近对话和已经生成的回复，只补齐状态值与内心独白。",
+                    "没有已保存状态只表示这是第一次记录数值，不代表角色与用户刚认识，更不代表三个数值从0开始。",
+                    "必须按人设中已经建立的关系估算当前绝对值；恋人、家人、挚友等亲密关系的好感度不得无故给成陌生人水平。",
                     "只允许输出以下两行，不得复述或改写聊天正文，不得输出解释、Markdown或其他标签：",
                     "[好感度:0-100][占有欲:0-100][焦虑值:0-100]",
                     "[内心]符合角色第一人称、没有说出口的简短真实想法[/内心]",
@@ -2615,6 +2622,7 @@ async function ensureNativeStatusEnvelope(input: {
                     `角色性格：${compactRepairContext(input.character.personality || "", 1000)}`,
                     `上一轮状态：${previousStateText}`,
                     `用户最后一句：${compactRepairContext(lastUserText, 800)}`,
+                    `最近对话：${compactRepairContext(recentDialogue, 1800)}`,
                     `角色已经生成的回复：${compactRepairContext(stripStateAndInnerForPrompt(normalized), 1800)}`,
                 ].join("\n"),
             },
@@ -2642,8 +2650,13 @@ async function ensureNativeStatusEnvelope(input: {
     const originalValues = new Map(originalParsed.freshStateValues.map(item => [item.name, item.value]));
     const repairedValues = new Map(repaired.freshStateValues.map(item => [item.name, item.value]));
     const previousValues = new Map(input.previousState.map(item => [item.name, item.value]));
+    const safeFallbackValues: Record<(typeof REQUIRED_NATIVE_STATE_NAMES)[number], number> = {
+        好感度: 50,
+        占有欲: 15,
+        焦虑值: 15,
+    };
     const stateLine = REQUIRED_NATIVE_STATE_NAMES
-        .map(name => `[${name}:${originalValues.get(name) ?? repairedValues.get(name) ?? previousValues.get(name) ?? 0}]`)
+        .map(name => `[${name}:${originalValues.get(name) ?? repairedValues.get(name) ?? previousValues.get(name) ?? safeFallbackValues[name]}]`)
         .join("");
     const inner = originalParsed.innerMonologue.trim()
         || repaired.innerMonologue.trim()
