@@ -166,7 +166,7 @@ const RICH_PATTERNS: {
         }),
     },
     {
-        regex: new RegExp(`\\[照片${C}(使用参考图|不使用参考图)${C}([^\\]]+)\\]`),
+        regex: new RegExp(`\\[(?:照片|图片)${C}(使用参考图|不使用参考图)${C}([^\\]]+)\\]`),
         build: (m) => ({
             content: "",
             mediaType: "image",
@@ -174,7 +174,7 @@ const RICH_PATTERNS: {
         }),
     },
     {
-        regex: new RegExp(`\\[照片${C}([^\\]]+)\\]`),
+        regex: new RegExp(`\\[(?:照片|图片)${C}([^\\]]+)\\]`),
         build: (m) => {
             const label = m[1].trim();
             return {
