@@ -3,7 +3,9 @@
 
 import type { MemoryConfig, MemoryEntry } from "./memory-types";
 import { loadMemoryEntriesByType } from "./memory-storage";
-import { resolveAuxiliaryApiConfig } from "./settings-storage";
+import { loadUserIdentities, resolveAuxiliaryApiConfig } from "./settings-storage";
+import { doesCharacterKnowUserAliases } from "./identity-knowledge";
+import { getUserIdentityMembers, resolveUserIdentityRootId } from "./user-identity-group";
 import { generateEmbedding, resolveEmbeddingModel, cosineSimilarity } from "./memory-embedding";
 import { estimateTokens } from "./token-counter";
 import { getCharacterIdentityMembers } from "./character-identity";
@@ -19,9 +21,10 @@ import { getCharacterIdentityMembers } from "./character-identity";
 export async function retrieveMemoriesForPrompt(
     characterId: string,
     currentContext: string,
-    config: MemoryConfig
+    config: MemoryConfig,
+    userIdentityId?: string,
 ): Promise<MemoryEntry[]> {
-    const longTermEntries = await loadIdentityMemoryEntries(characterId, "long_term");
+    const longTermEntries = await loadIdentityMemoryEntries(characterId, "long_term", userIdentityId);
     if (longTermEntries.length === 0 || !currentContext.trim()) return [];
 
     const budget = config.longTermTokenBudget;
@@ -64,8 +67,9 @@ export async function retrieveMemoriesForPrompt(
 export async function retrieveCoreMemoriesForPrompt(
     characterId: string,
     config: MemoryConfig,
+    userIdentityId?: string,
 ): Promise<MemoryEntry[]> {
-    const coreEntries = await loadIdentityMemoryEntries(characterId, "core");
+    const coreEntries = await loadIdentityMemoryEntries(characterId, "core", userIdentityId);
     if (coreEntries.length === 0) return [];
 
     const sorted = [...coreEntries].sort((a, b) => {
@@ -83,12 +87,43 @@ export async function retrieveCoreMemoriesForPrompt(
 async function loadIdentityMemoryEntries(
     characterId: string,
     type: "long_term" | "core",
+    userIdentityId?: string,
 ): Promise<MemoryEntry[]> {
     const memberIds = getCharacterIdentityMembers(characterId).map(member => member.id);
     const groups = await Promise.all(memberIds.map(id => loadMemoryEntriesByType(id, type)));
     const unique = new Map<string, MemoryEntry>();
     for (const entry of groups.flat()) unique.set(entry.id, entry);
-    return Array.from(unique.values());
+    return filterMemoryEntriesForUser(Array.from(unique.values()), characterId, userIdentityId);
+}
+
+/**
+ * Private memories belong to one USER account until the character has explicitly
+ * discovered that the accounts are aliases of the same real person.
+ *
+ * Legacy entries have no owner metadata. They are treated as memories of the root
+ * (original/main) USER only, preventing a newly-created alt from inheriting them.
+ */
+export function filterMemoryEntriesForUser(
+    entries: MemoryEntry[],
+    characterId: string,
+    userIdentityId?: string,
+): MemoryEntry[] {
+    if (!userIdentityId) return entries;
+
+    const identities = loadUserIdentities();
+    const rootId = resolveUserIdentityRootId(userIdentityId, identities);
+    const aliasesKnown = doesCharacterKnowUserAliases(characterId, userIdentityId);
+    const allowedOwnerIds = aliasesKnown
+        ? new Set(getUserIdentityMembers(userIdentityId, identities).map(identity => identity.id))
+        : new Set([userIdentityId]);
+
+    return entries.filter(entry => {
+        const ownerId = typeof entry.metadata?.userIdentityId === "string"
+            ? entry.metadata.userIdentityId
+            : "";
+        if (!ownerId) return userIdentityId === rootId;
+        return allowedOwnerIds.has(ownerId);
+    });
 }
 
 /** Pick entries in order until token budget is exhausted. */

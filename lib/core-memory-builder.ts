@@ -9,7 +9,8 @@ import {
     getLastCoreSummarizedTimestamp,
     setLastCoreSummarizedTimestamp,
 } from "./memory-storage";
-import { resolveAuxiliaryApiConfig } from "./settings-storage";
+import { resolveAuxiliaryApiConfig, resolveUserIdentity } from "./settings-storage";
+import { filterMemoryEntriesForUser } from "./memory-service";
 import { simpleLLMCall } from "./api-helpers";
 
 const coreBuildingSet = new Set<string>();
@@ -37,10 +38,15 @@ function formatCoreTimelineForSummarization(
 export async function runCoreMemoryPipeline(
     characterId: string,
     characterName: string,
-    options?: { force?: boolean },
+    options?: { force?: boolean; userIdentityId?: string },
 ): Promise<{ success: boolean; error?: string; rebuiltCount?: number }> {
     const config = loadMemoryConfig();
-    const allLongTermEntries = await loadMemoryEntriesByType(characterId, "long_term");
+    const userIdentityId = options?.userIdentityId ?? resolveUserIdentity(characterId, "chat")?.id;
+    const allLongTermEntries = filterMemoryEntriesForUser(
+        await loadMemoryEntriesByType(characterId, "long_term"),
+        characterId,
+        userIdentityId,
+    );
 
     if (allLongTermEntries.length === 0) {
         return { success: false, error: "没有可用于总结核心记忆的长期记忆" };
@@ -51,7 +57,9 @@ export async function runCoreMemoryPipeline(
         return { success: false, error: "未配置记忆总结 API（请在绑定配置 → 辅助API绑定中设置）" };
     }
 
-    const afterTimestamp = options?.force ? undefined : (getLastCoreSummarizedTimestamp(characterId) ?? undefined);
+    const afterTimestamp = options?.force
+        ? undefined
+        : (getLastCoreSummarizedTimestamp(characterId, userIdentityId) ?? undefined);
     const entries = allLongTermEntries
         .filter(entry => !afterTimestamp || entry.createdAt > afterTimestamp)
         .map(entry => ({
@@ -66,7 +74,7 @@ export async function runCoreMemoryPipeline(
         .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
     if (entries.length === 0) {
-        if (!options?.force) resetCoreMemoryCounter(characterId);
+        if (!options?.force) resetCoreMemoryCounter(characterId, userIdentityId);
         return { success: false, error: "没有新的长期记忆需要总结" };
     }
 
@@ -128,13 +136,14 @@ export async function runCoreMemoryPipeline(
             summarizedLongTermEntries: entries.length,
             timeSpan: `${earliest} ~ ${latest}`,
             sourceSessionIds,
+            userIdentityId,
         },
     };
     await saveMemoryEntry(coreEntry);
 
-    setLastCoreSummarizedTimestamp(characterId, latest);
+    setLastCoreSummarizedTimestamp(characterId, latest, userIdentityId);
     if (!options?.force) {
-        resetCoreMemoryCounter(characterId);
+        resetCoreMemoryCounter(characterId, userIdentityId);
     }
 
     return { success: true, rebuiltCount: 1 };
@@ -143,21 +152,26 @@ export async function runCoreMemoryPipeline(
 export async function maybeRunCoreMemoryPipeline(
     characterId: string,
     characterName: string,
+    userIdentityId?: string,
 ): Promise<void> {
     const config = loadMemoryConfig();
     if (!config.autoBuildCoreEnabled) return;
 
-    const counter = getCoreMemoryCounter(characterId);
+    const resolvedUserIdentityId = userIdentityId ?? resolveUserIdentity(characterId, "chat")?.id;
+    const counter = getCoreMemoryCounter(characterId, resolvedUserIdentityId);
     if (counter < config.coreSummarizationInterval) return;
 
-    if (coreBuildingSet.has(characterId)) return;
-    coreBuildingSet.add(characterId);
+    const lockKey = `${characterId}::${resolvedUserIdentityId ?? "legacy"}`;
+    if (coreBuildingSet.has(lockKey)) return;
+    coreBuildingSet.add(lockKey);
     try {
-        const result = await runCoreMemoryPipeline(characterId, characterName);
+        const result = await runCoreMemoryPipeline(characterId, characterName, {
+            userIdentityId: resolvedUserIdentityId,
+        });
         if (!result.success) {
             console.warn("[CoreMemory] Auto summary failed:", result.error);
         }
     } finally {
-        coreBuildingSet.delete(characterId);
+        coreBuildingSet.delete(lockKey);
     }
 }

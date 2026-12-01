@@ -203,60 +203,64 @@ registerDynamicPrefix(LAST_SUMMARY_TS_PREFIX);
 registerDynamicPrefix(CORE_COUNTER_PREFIX);
 registerDynamicPrefix(LAST_CORE_SUMMARY_TS_PREFIX);
 
-export function getEventCounter(characterId: string): number {
+function memoryProgressScope(characterId: string, userIdentityId?: string): string {
+    return userIdentityId ? `${characterId}::user:${userIdentityId}` : characterId;
+}
+
+export function getEventCounter(characterId: string, userIdentityId?: string): number {
     if (typeof window === "undefined") return 0;
-    const val = kvGet(EVENT_COUNTER_PREFIX + characterId);
+    const val = kvGet(EVENT_COUNTER_PREFIX + memoryProgressScope(characterId, userIdentityId));
     return val ? parseInt(val, 10) || 0 : 0;
 }
 
-export function incrementEventCounter(characterId: string): number {
-    const next = getEventCounter(characterId) + 1;
+export function incrementEventCounter(characterId: string, userIdentityId?: string): number {
+    const next = getEventCounter(characterId, userIdentityId) + 1;
     if (typeof window !== "undefined") {
-        kvSet(EVENT_COUNTER_PREFIX + characterId, String(next));
+        kvSet(EVENT_COUNTER_PREFIX + memoryProgressScope(characterId, userIdentityId), String(next));
     }
     return next;
 }
 
-export function resetEventCounter(characterId: string): void {
+export function resetEventCounter(characterId: string, userIdentityId?: string): void {
     if (typeof window === "undefined") return;
-    kvSet(EVENT_COUNTER_PREFIX + characterId, "0");
+    kvSet(EVENT_COUNTER_PREFIX + memoryProgressScope(characterId, userIdentityId), "0");
 }
 
-export function getLastSummarizedTimestamp(characterId: string): string | null {
+export function getLastSummarizedTimestamp(characterId: string, userIdentityId?: string): string | null {
     if (typeof window === "undefined") return null;
-    return kvGet(LAST_SUMMARY_TS_PREFIX + characterId) || null;
+    return kvGet(LAST_SUMMARY_TS_PREFIX + memoryProgressScope(characterId, userIdentityId)) || null;
 }
 
-export function setLastSummarizedTimestamp(characterId: string, ts: string): void {
+export function setLastSummarizedTimestamp(characterId: string, ts: string, userIdentityId?: string): void {
     if (typeof window === "undefined") return;
-    kvSet(LAST_SUMMARY_TS_PREFIX + characterId, ts);
+    kvSet(LAST_SUMMARY_TS_PREFIX + memoryProgressScope(characterId, userIdentityId), ts);
 }
 
-export function getCoreMemoryCounter(characterId: string): number {
+export function getCoreMemoryCounter(characterId: string, userIdentityId?: string): number {
     if (typeof window === "undefined") return 0;
-    const val = kvGet(CORE_COUNTER_PREFIX + characterId);
+    const val = kvGet(CORE_COUNTER_PREFIX + memoryProgressScope(characterId, userIdentityId));
     return val ? parseInt(val, 10) || 0 : 0;
 }
 
-export function incrementCoreMemoryCounter(characterId: string): number {
-    const next = getCoreMemoryCounter(characterId) + 1;
+export function incrementCoreMemoryCounter(characterId: string, userIdentityId?: string): number {
+    const next = getCoreMemoryCounter(characterId, userIdentityId) + 1;
     if (typeof window !== "undefined") {
-        kvSet(CORE_COUNTER_PREFIX + characterId, String(next));
+        kvSet(CORE_COUNTER_PREFIX + memoryProgressScope(characterId, userIdentityId), String(next));
     }
     return next;
 }
 
-export function resetCoreMemoryCounter(characterId: string): void {
+export function resetCoreMemoryCounter(characterId: string, userIdentityId?: string): void {
     if (typeof window === "undefined") return;
-    kvSet(CORE_COUNTER_PREFIX + characterId, "0");
+    kvSet(CORE_COUNTER_PREFIX + memoryProgressScope(characterId, userIdentityId), "0");
 }
 
-export function getLastCoreSummarizedTimestamp(characterId: string): string | null {
+export function getLastCoreSummarizedTimestamp(characterId: string, userIdentityId?: string): string | null {
     if (typeof window === "undefined") return null;
-    return kvGet(LAST_CORE_SUMMARY_TS_PREFIX + characterId) || null;
+    return kvGet(LAST_CORE_SUMMARY_TS_PREFIX + memoryProgressScope(characterId, userIdentityId)) || null;
 }
 
-export function setLastCoreSummarizedTimestamp(characterId: string, ts: string): void {
+export function setLastCoreSummarizedTimestamp(characterId: string, ts: string, userIdentityId?: string): void {
     if (typeof window === "undefined") return;
-    kvSet(LAST_CORE_SUMMARY_TS_PREFIX + characterId, ts);
+    kvSet(LAST_CORE_SUMMARY_TS_PREFIX + memoryProgressScope(characterId, userIdentityId), ts);
 }

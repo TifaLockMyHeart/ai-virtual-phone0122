@@ -15,7 +15,8 @@ import {
     setLastSummarizedTimestamp,
     incrementCoreMemoryCounter,
 } from "./memory-storage";
-import { resolveAuxiliaryApiConfig } from "./settings-storage";
+import { resolveAuxiliaryApiConfig, resolveUserIdentity } from "./settings-storage";
+import { filterMemoryEntriesForUser } from "./memory-service";
 import { loadIdentityTimeline, formatTimelineForSummarization, filterTimelineByAllowedSources } from "./short-term-assembler";
 import { generateEmbedding, resolveEmbeddingModel } from "./memory-embedding";
 import { simpleLLMCall } from "./api-helpers";
@@ -31,20 +32,23 @@ const summarizingSet = new Set<string>();
  */
 export async function maybeRunSummarization(
     characterId: string,
-    characterName: string
+    characterName: string,
+    userIdentityId?: string,
 ): Promise<void> {
     const config = loadMemoryConfig();
     if (!config.autoSummarizeEnabled) return;
 
-    const counter = getEventCounter(characterId);
+    const resolvedUserIdentityId = userIdentityId ?? resolveUserIdentity(characterId, "chat")?.id;
+    const counter = getEventCounter(characterId, resolvedUserIdentityId);
     if (counter < config.summarizationEventInterval) return;
 
-    if (summarizingSet.has(characterId)) return;
-    summarizingSet.add(characterId);
+    const lockKey = `${characterId}::${resolvedUserIdentityId ?? "legacy"}`;
+    if (summarizingSet.has(lockKey)) return;
+    summarizingSet.add(lockKey);
     try {
-        await runSummarizationPipeline(characterId, characterName);
+        await runSummarizationPipeline(characterId, characterName, { userIdentityId: resolvedUserIdentityId });
     } finally {
-        summarizingSet.delete(characterId);
+        summarizingSet.delete(lockKey);
     }
 }
 
@@ -61,9 +65,12 @@ export async function runSummarizationPipeline(
         force?: boolean;
         /** 手动指定总结起点（覆盖进度水位线）；force 为真时忽略 */
         sinceTimestamp?: string;
+        /** USER account that owns the source events and generated memory. */
+        userIdentityId?: string;
     }
 ): Promise<{ success: boolean; error?: string }> {
     const config = loadMemoryConfig();
+    const userIdentityId = options?.userIdentityId ?? resolveUserIdentity(characterId, "chat")?.id;
 
     // Resolve API from auxiliary binding
     const apiConfig = resolveAuxiliaryApiConfig("memorySummaryApiConfigId");
@@ -74,17 +81,21 @@ export async function runSummarizationPipeline(
     // Read native app data (chat messages, moments) directly — no separate event log
     const afterTimestamp = options?.force
         ? undefined
-        : options?.sinceTimestamp ?? (getLastSummarizedTimestamp(characterId) ?? undefined);
+        : options?.sinceTimestamp ?? (getLastSummarizedTimestamp(characterId, userIdentityId) ?? undefined);
     // 记忆来源开关同样作用于长期总结：被关掉的来源不进总结素材。
     // 进度水位线取「过滤后」最后一条的时间，因此关掉的来源不会把水位线推过头，
     // 但已被水位线越过的内容重新打开后也不会回补——这一点在设置里已注明。
     const allEntries = filterTimelineByAllowedSources(
-        loadIdentityTimeline(characterId, afterTimestamp ? { afterTimestamp } : undefined),
+        loadIdentityTimeline(characterId, {
+            ...(afterTimestamp ? { afterTimestamp } : {}),
+            userIdentityId,
+            appId: "chat",
+        }),
         config.shortTermAllowedSources,
     );
 
     if (allEntries.length < 4) {
-        if (!options?.force) resetEventCounter(characterId);
+        if (!options?.force) resetEventCounter(characterId, userIdentityId);
         return { success: false, error: allEntries.length === 0 ? "没有可总结的事件" : "事件不足 4 条" };
     }
 
@@ -162,23 +173,28 @@ export async function runSummarizationPipeline(
             summarizedEvents: allEntries.length,
             timeSpan: `${earliest} ~ ${latest}`,
             sourceSessionIds,
+            userIdentityId,
         },
     };
     await saveMemoryEntry(longTermEntry);
 
     // Update last summarized timestamp + reset counter
-    setLastSummarizedTimestamp(characterId, latest);
-    resetEventCounter(characterId);
+    setLastSummarizedTimestamp(characterId, latest, userIdentityId);
+    resetEventCounter(characterId, userIdentityId);
 
     // Enforce long-term limit
-    const allLongTerm = await loadMemoryEntries(characterId);
+    const allLongTerm = filterMemoryEntriesForUser(
+        (await loadMemoryEntries(characterId)).filter(entry => entry.type === "long_term"),
+        characterId,
+        userIdentityId,
+    );
     if (allLongTerm.length > config.maxLongTermEntries) {
         const excess = allLongTerm.slice(0, allLongTerm.length - config.maxLongTermEntries);
         await deleteMemoryEntries(excess.map(e => e.id));
     }
 
-    incrementCoreMemoryCounter(characterId);
-    await maybeRunCoreMemoryPipeline(characterId, characterName);
+    incrementCoreMemoryCounter(characterId, userIdentityId);
+    await maybeRunCoreMemoryPipeline(characterId, characterName, userIdentityId);
 
     console.log(`[MemorySummarizer] Summarized ${allEntries.length} entries → 1 long-term memory`);
     return { success: true };

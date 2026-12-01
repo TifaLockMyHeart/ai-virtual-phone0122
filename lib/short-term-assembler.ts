@@ -8,7 +8,7 @@ import { buildGroupAdminBracketText } from "./group-admin";
 import { loadMomentPosts, loadMomentComments } from "./moments-storage";
 import { loadCharacters } from "./character-storage";
 import { getCharacterIdentityMembers } from "./character-identity";
-import { resolveUserIdentity } from "./settings-storage";
+import { loadUserIdentities, resolveUserIdentity } from "./settings-storage";
 import { loadMemoryConfig } from "./memory-storage";
 import type { MemoryConfig } from "./memory-types";
 import { estimateTokens } from "./token-counter";
@@ -166,6 +166,8 @@ export function loadNativeTimeline(
     options?: {
         afterTimestamp?: string;
         userName?: string;
+        /** Explicit USER account for this timeline. Keeps private chat history pinned to the active account. */
+        userIdentityId?: string;
         appId?: import("./settings-types").ContentAppId;
         excludeOfflineSessionId?: string;
         timeAware?: boolean;
@@ -174,7 +176,11 @@ export function loadNativeTimeline(
 ): NativeTimelineEntry[] {
     const entries: NativeTimelineEntry[] = [];
     const chars = loadCharacters();
-    const userName = options?.userName ?? resolveUserIdentity(characterId, options?.appId)?.name ?? "用户";
+    const explicitUserIdentity = options?.userIdentityId
+        ? loadUserIdentities().find(identity => identity.id === options.userIdentityId) ?? null
+        : null;
+    const activeUserIdentity = explicitUserIdentity ?? resolveUserIdentity(characterId, options?.appId);
+    const userName = options?.userName ?? activeUserIdentity?.name ?? "用户";
     const charName = chars.find(c => c.id === characterId)?.name ?? "角色";
     const timeAware = resolvePromptTimeAware(options?.timeAware);
     const timestampOptions = options?.promptTimestampOptions;
@@ -182,7 +188,7 @@ export function loadNativeTimeline(
     // ── Chat messages ──
     const sessions = loadChatSessions();
     // Include direct chat session AND group sessions where this character participates
-    const session = findChatSessionForCharacter(characterId);
+    const session = findChatSessionForCharacter(characterId, activeUserIdentity?.id);
     const groupSessions = sessions.filter(s =>
         s.isGroup && isChatSessionActiveForCurrentBinding(s) && s.participantIds?.includes(characterId)
     );
@@ -966,6 +972,8 @@ export function prepareShortTermContext(
     appId: string,
     options?: {
         userName?: string;
+        /** USER account pinned to the current chat session. */
+        userIdentityId?: string;
         history?: ChatMessage[];
         excludeGroupSessionId?: string;
         excludeOfflineSessionId?: string;
@@ -983,6 +991,7 @@ export function prepareShortTermContext(
     const timeAware = resolvePromptTimeAware(options?.timeAware);
     let timeline = loadIdentityTimeline(characterId, {
         userName: options?.userName,
+        userIdentityId: options?.userIdentityId,
         appId: appId as import("./settings-types").ContentAppId,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
         timeAware,
