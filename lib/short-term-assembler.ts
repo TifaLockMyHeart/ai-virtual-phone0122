@@ -9,6 +9,8 @@ import { loadMomentPosts, loadMomentComments } from "./moments-storage";
 import { loadCharacters } from "./character-storage";
 import { getCharacterIdentityMembers } from "./character-identity";
 import { loadUserIdentities, resolveUserIdentity } from "./settings-storage";
+import { doesCharacterKnowUserAliases, doesUserKnowCharacterAliases } from "./identity-knowledge";
+import { resolveUserIdentityRootId } from "./user-identity-group";
 import { loadMemoryConfig } from "./memory-storage";
 import type { MemoryConfig } from "./memory-types";
 import { estimateTokens } from "./token-counter";
@@ -917,6 +919,9 @@ export function loadIdentityTimeline(
         }));
     }
 
+    const userKnowsCharacterAliases = options?.userIdentityId
+        ? doesUserKnowCharacterAliases(options.userIdentityId, characterId)
+        : false;
     const merged = new Map<string, NativeTimelineEntry>();
     for (const member of members) {
         const isCurrentAccount = member.id === characterId;
@@ -927,7 +932,9 @@ export function loadIdentityTimeline(
                 identitySourceCharacterId: member.id,
                 content: isCurrentAccount
                     ? entry.content
-                    : `[皮下共享记忆｜来源账号：${member.name}｜当前账号禁止直接续接或引用] ${entry.content}`,
+                    : userKnowsCharacterAliases
+                        ? `[已公开同一真人账号记忆｜来源账号：${member.name}｜可以自然关联，但保持当前账号口吻] ${entry.content}`
+                        : `[皮下共享记忆｜来源账号：${member.name}｜当前账号禁止直接续接、引用或借此掉马] ${entry.content}`,
             };
             const existing = merged.get(key);
             if (!existing || isCurrentAccount) merged.set(key, annotated);
@@ -937,6 +944,61 @@ export function loadIdentityTimeline(
     return Array.from(merged.values()).sort(
         (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
     );
+}
+
+/**
+ * Load recent direct-chat memories involving the same real character and OTHER
+ * USER accounts. They remain part of the character's private mind, while strict
+ * attribution labels prevent the current public chat from inheriting them.
+ */
+export function loadCharacterBackstageContactTimeline(
+    characterId: string,
+    currentUserIdentityId: string | undefined,
+    options?: Parameters<typeof loadNativeTimeline>[1],
+): NativeTimelineEntry[] {
+    if (!currentUserIdentityId) return [];
+
+    const identities = loadUserIdentities();
+    const characters = loadCharacters();
+    const characterMembers = getCharacterIdentityMembers(characterId, characters);
+    const currentUserRootId = resolveUserIdentityRootId(currentUserIdentityId, identities);
+    const characterKnowsAliases = doesCharacterKnowUserAliases(characterId, currentUserIdentityId);
+    const merged = new Map<string, NativeTimelineEntry>();
+
+    for (const identity of identities) {
+        if (identity.id === currentUserIdentityId) continue;
+        const sameHiddenPerson = resolveUserIdentityRootId(identity.id, identities) === currentUserRootId;
+        const identityPolicy = sameHiddenPerson && characterKnowsAliases
+            ? `已确认「${identity.name}」与当前对方是同一真人；可以关联事实，但仍按当前公开身份互动`
+            : sameHiddenPerson
+                ? `尚未识破「${identity.name}」与当前对方是同一真人；必须当作另一位独立联系人`
+                : `「${identity.name}」是另一位独立联系人`;
+
+        for (const member of characterMembers) {
+            const entries = loadNativeTimeline(member.id, {
+                ...options,
+                userName: identity.name,
+                userIdentityId: identity.id,
+                appId: "chat",
+            }).filter(entry => entry.sourceApp === "chat" && entry.sourceDetail === "direct");
+
+            for (const entry of entries) {
+                const key = `${identity.id}:${member.id}:${entry.id}:${entry.timestamp}`;
+                merged.set(key, {
+                    ...entry,
+                    id: `backstage_${identity.id}_${member.id}_${entry.id}`,
+                    sourceDetail: "identity_backstage",
+                    identitySourceCharacterId: member.id,
+                    content: `[角色皮下联系人记忆｜对方：${identity.name}｜你的发生账号：${member.name}｜${identityPolicy}｜不得把这段对话冒充为当前聊天前文，不得向当前对方泄露另一联系人的私密信息] ${clipTimelineText(entry.content, 700)}`,
+                });
+            }
+        }
+    }
+
+    const sorted = Array.from(merged.values()).sort(
+        (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
+    );
+    return truncateTimelineByTokenBudget(sorted.slice(-18), 900);
 }
 
 export function filterTimelineByAllowedSources(
@@ -1000,6 +1062,12 @@ export function prepareShortTermContext(
 
     const memConfig = loadMemoryConfig();
     timeline = filterTimelineByAllowedSources(timeline, memConfig.shortTermAllowedSources);
+    const backstageContactTimeline = appId === "chat"
+        ? loadCharacterBackstageContactTimeline(characterId, options?.userIdentityId, {
+            timeAware,
+            promptTimestampOptions: options?.promptTimestampOptions,
+        })
+        : [];
 
     // Activation context: full timeline for keyword matching (not truncated)
     const wbActivationContext = timeline.slice(-10).map(e => e.content).join("\n");
@@ -1203,6 +1271,13 @@ export function prepareShortTermContext(
         const surviving = r.entries.filter(e => survivingEntryIds.has(e.id));
         if (surviving.length === 0) continue;
         recentBlocks.push({ tag: r.tag, content: surviving.map(e => e.content).join("\n\n") });
+    }
+
+    if (backstageContactTimeline.length > 0) {
+        recentBlocks.push({
+            tag: "private_identity_memory",
+            content: backstageContactTimeline.map(entry => entry.content).join("\n\n"),
+        });
     }
 
     // History-style apps use an empty wrapper block around the real history turns.

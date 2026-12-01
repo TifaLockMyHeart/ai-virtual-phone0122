@@ -81,11 +81,16 @@ export function formatSecretIdentityContext(characterId: string, userIdentityId?
     const identities = loadUserIdentities() as UserIdentityAccount[];
     const characterMembers = getCharacterIdentityMembers(characterId, characters);
     const userMembers = getUserIdentityMembers(userIdentityId, identities);
-    if (characterMembers.length <= 1 && userMembers.length <= 1) return "";
+    if (characterMembers.length <= 1 && identities.length <= 1) return "";
 
     const currentCharacter = characters.find(character => character.id === characterId);
     const currentUser = identities.find(identity => identity.id === userIdentityId);
     const lines = ["【秘密身份知情状态｜必须遵守】"];
+
+    if (identities.length > 1) {
+        lines.push(`当前聊天对象的公开身份是「${currentUser?.name ?? "当前身份"}」。你对每个公开身份的认识、关系、好感与经历都必须分别归档；切换聊天对象不等于换世界，也不等于清空你作为同一真人的记忆。`);
+        lines.push("你可以在皮下记得自己与其他独立人物发生过什么，但不得把其他人物的私密经历归因给当前对象，也不得把其他聊天框当作当前聊天的公开前文。");
+    }
 
     if (userMembers.length > 1) {
         const aliases = userMembers.map(identity => identity.name).join("、");
@@ -108,6 +113,7 @@ export function formatSecretIdentityContext(characterId: string, userIdentityId?
         }
     }
 
+    lines.push("同一真人拥有多个账号时，皮下记忆属于同一个人；公开发言仍必须服从当前账号的人设、当前聊天框和掉马状态。");
     lines.push("知情状态只以这里记录为准；相似语气、巧合或模型自身推测不能自动视为掉皮。");
     return lines.join("\n");
 }

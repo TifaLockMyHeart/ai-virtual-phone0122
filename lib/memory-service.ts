@@ -84,16 +84,79 @@ export async function retrieveCoreMemoriesForPrompt(
     return fillByBudget(sorted, config.coreMemoryTokenBudget);
 }
 
-async function loadIdentityMemoryEntries(
+async function loadAllIdentityMemoryEntries(
     characterId: string,
     type: "long_term" | "core",
-    userIdentityId?: string,
 ): Promise<MemoryEntry[]> {
     const memberIds = getCharacterIdentityMembers(characterId).map(member => member.id);
     const groups = await Promise.all(memberIds.map(id => loadMemoryEntriesByType(id, type)));
     const unique = new Map<string, MemoryEntry>();
     for (const entry of groups.flat()) unique.set(entry.id, entry);
-    return filterMemoryEntriesForUser(Array.from(unique.values()), characterId, userIdentityId);
+    return Array.from(unique.values());
+}
+
+async function loadIdentityMemoryEntries(
+    characterId: string,
+    type: "long_term" | "core",
+    userIdentityId?: string,
+): Promise<MemoryEntry[]> {
+    return filterMemoryEntriesForUser(
+        await loadAllIdentityMemoryEntries(characterId, type),
+        characterId,
+        userIdentityId,
+    );
+}
+
+/**
+ * The same real character remembers relationships with multiple independent USER
+ * accounts. These entries are injected as private backstage knowledge with strict
+ * ownership labels, never as the current conversation's history.
+ */
+export async function retrieveBackstageMemoriesForPrompt(
+    characterId: string,
+    config: MemoryConfig,
+    currentUserIdentityId?: string,
+): Promise<MemoryEntry[]> {
+    if (!currentUserIdentityId) return [];
+
+    const identities = loadUserIdentities();
+    const currentRootId = resolveUserIdentityRootId(currentUserIdentityId, identities);
+    const aliasesKnown = doesCharacterKnowUserAliases(characterId, currentUserIdentityId);
+    const currentVisibleOwners = aliasesKnown
+        ? new Set(getUserIdentityMembers(currentUserIdentityId, identities).map(identity => identity.id))
+        : new Set([currentUserIdentityId]);
+    const identityNameById = new Map(identities.map(identity => [identity.id, identity.name]));
+
+    const [longTermEntries, coreEntries] = await Promise.all([
+        loadAllIdentityMemoryEntries(characterId, "long_term"),
+        loadAllIdentityMemoryEntries(characterId, "core"),
+    ]);
+    const candidates = [...longTermEntries, ...coreEntries]
+        .filter(entry => {
+            const ownerId = typeof entry.metadata?.userIdentityId === "string"
+                ? entry.metadata.userIdentityId
+                : "";
+            return Boolean(ownerId) && !currentVisibleOwners.has(ownerId);
+        })
+        .sort((a, b) => new Date(b.updatedAt ?? b.createdAt).getTime() - new Date(a.updatedAt ?? a.createdAt).getTime())
+        .map(entry => {
+            const ownerId = String(entry.metadata?.userIdentityId ?? "");
+            const ownerName = identityNameById.get(ownerId) ?? "另一位联系人";
+            const sameHiddenPerson = resolveUserIdentityRootId(ownerId, identities) === currentRootId;
+            const policy = sameHiddenPerson
+                ? `尚未识破「${ownerName}」与当前对方是同一真人，必须继续视为不同人物`
+                : `「${ownerName}」是另一位独立人物`;
+            return {
+                ...entry,
+                content: `[角色皮下人物记忆｜归属：${ownerName}｜${policy}｜不得归因给当前对方、不得冒充当前聊天前文、不得泄露对方私密信息] ${entry.content.length > 900 ? `${entry.content.slice(0, 900)}...` : entry.content}`,
+            };
+        });
+
+    const privateBudget = Math.max(
+        240,
+        Math.min(900, Math.floor((config.longTermTokenBudget + config.coreMemoryTokenBudget) * 0.3)),
+    );
+    return fillByBudget(candidates, privateBudget);
 }
 
 /**

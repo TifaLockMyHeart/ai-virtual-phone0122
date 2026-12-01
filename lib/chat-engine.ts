@@ -58,7 +58,11 @@ import { extractFinishReason } from "./api-helpers";
 import { parseAIResponse } from "./rich-message-parser";
 import { fetchLlmPayload } from "./llm-http";
 import { loadMemoryConfig, incrementEventCounter } from "./memory-storage";
-import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
+import {
+    retrieveBackstageMemoriesForPrompt,
+    retrieveCoreMemoriesForPrompt,
+    retrieveMemoriesForPrompt,
+} from "./memory-service";
 import { formatCoreMemories, formatLongTermMemories } from "./memory-injector";
 import { maybeRunSummarization } from "./memory-summarizer";
 import { prepareShortTermContext } from "./short-term-assembler";
@@ -1913,14 +1917,22 @@ export async function buildChatPromptMessages(
         }
     }
 
-    const [memResults, coreResults, musicLocal, musicCloud] = await Promise.all([
+    const [memResults, coreResults, backstageMemResults, musicLocal, musicCloud] = await Promise.all([
         retrieveMemoriesForPrompt(character.id, wbActivationContext, memConfig, userIdentity?.id).catch(() => null),
         retrieveCoreMemoriesForPrompt(character.id, memConfig, userIdentity?.id).catch(() => null),
+        retrieveBackstageMemoriesForPrompt(character.id, memConfig, userIdentity?.id).catch(() => null),
         buildMusicLocalMacro(),
         buildMusicCloudMacro(),
     ]);
 
-    const longTermMemories = memResults ? formatLongTermMemories(memResults) : "";
+    const currentLongTermMemories = memResults ? formatLongTermMemories(memResults) : "";
+    const backstageLongTermMemories = backstageMemResults ? formatLongTermMemories(backstageMemResults) : "";
+    const longTermMemories = [
+        currentLongTermMemories,
+        backstageLongTermMemories
+            ? `【角色皮下的其他联系人记忆｜仅供维持同一真人的连续认知】\n${backstageLongTermMemories}`
+            : "",
+    ].filter(Boolean).join("\n\n");
     const coreMemories = coreResults ? formatCoreMemories(coreResults) : "";
     const scheduleSummary = buildCalendarScheduleMarker("character", character.id, getWeekStartIso(now));
     const currentSchedule = getCurrentCalendarScheduleForPrompt("character", character.id, now);
