@@ -131,16 +131,19 @@ export async function retrieveBackstageMemoriesForPrompt(
         loadAllIdentityMemoryEntries(characterId, "long_term"),
         loadAllIdentityMemoryEntries(characterId, "core"),
     ]);
+    const legacyOwnerId = identities[0]?.id ?? "";
     const candidates = [...longTermEntries, ...coreEntries]
-        .filter(entry => {
-            const ownerId = typeof entry.metadata?.userIdentityId === "string"
+        .map(entry => ({
+            entry,
+            // Pre-multi-account memories had no owner metadata. They belong to
+            // the original first USER rather than becoming visible to everyone.
+            ownerId: typeof entry.metadata?.userIdentityId === "string"
                 ? entry.metadata.userIdentityId
-                : "";
-            return Boolean(ownerId) && !currentVisibleOwners.has(ownerId);
-        })
-        .sort((a, b) => new Date(b.updatedAt ?? b.createdAt).getTime() - new Date(a.updatedAt ?? a.createdAt).getTime())
-        .map(entry => {
-            const ownerId = String(entry.metadata?.userIdentityId ?? "");
+                : legacyOwnerId,
+        }))
+        .filter(item => Boolean(item.ownerId) && !currentVisibleOwners.has(item.ownerId))
+        .sort((a, b) => new Date(b.entry.updatedAt ?? b.entry.createdAt).getTime() - new Date(a.entry.updatedAt ?? a.entry.createdAt).getTime())
+        .map(({ entry, ownerId }) => {
             const ownerName = identityNameById.get(ownerId) ?? "另一位联系人";
             const sameHiddenPerson = resolveUserIdentityRootId(ownerId, identities) === currentRootId;
             const policy = sameHiddenPerson
