@@ -27,6 +27,22 @@ import type { ContentAppId } from "./settings-types";
 import { kvSet, registerDynamicPrefix } from "./kv-db";
 
 const MAX_ROUNDS = 3;
+const reactionGenerations = new Map<string, number>();
+
+function beginFriendRequestGeneration(characterId: string): number {
+    const next = (reactionGenerations.get(characterId) ?? 0) + 1;
+    reactionGenerations.set(characterId, next);
+    return next;
+}
+
+/**
+ * Invalidate an in-flight delete/reject reaction.  A "forget this contact"
+ * cleanup can happen while the LLM request is still running; without this
+ * guard the late response would recreate the friend request we just removed.
+ */
+export function cancelFriendRequestGeneration(characterId: string): void {
+    reactionGenerations.set(characterId, (reactionGenerations.get(characterId) ?? 0) + 1);
+}
 
 /**
  * Trigger AI reaction after user deletes a friend.
@@ -52,7 +68,8 @@ export async function triggerDeleteFriendReaction(characterId: string): Promise<
     });
 
     // Call LLM for AI reaction
-    await generateAndStoreFriendRequest(session, characterId, 1);
+    const generation = beginFriendRequestGeneration(characterId);
+    await generateAndStoreFriendRequest(session, characterId, 1, generation);
 }
 
 /**
@@ -82,7 +99,8 @@ export async function triggerRejectReaction(characterId: string): Promise<void> 
     });
 
     // Call LLM for next round
-    await generateAndStoreFriendRequest(session, characterId, currentRound + 1);
+    const generation = beginFriendRequestGeneration(characterId);
+    await generateAndStoreFriendRequest(session, characterId, currentRound + 1, generation);
 }
 
 /**
@@ -136,6 +154,7 @@ async function generateAndStoreFriendRequest(
     session: ChatSession,
     characterId: string,
     round: number,
+    generation: number,
 ): Promise<void> {
     try {
         const messages = loadChatMessages(session.id);
@@ -158,6 +177,10 @@ async function generateAndStoreFriendRequest(
 
         // Parse AI response: look for [添加好友]message or 放弃
         const parsed = parseAddFriendResponse(aiResponse);
+
+        // The relationship may have been purged while the model was replying.
+        // In that case this result belongs to an obsolete deletion event.
+        if (reactionGenerations.get(characterId) !== generation) return;
 
         if (parsed.action === "abandon") {
             // AI chose to give up — no friend request created

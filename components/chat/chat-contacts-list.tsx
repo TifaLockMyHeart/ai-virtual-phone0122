@@ -15,6 +15,7 @@ import {
     type FriendRequest,
 } from "@/lib/friend-request-storage";
 import { handleAcceptFriendRequest, triggerRejectReaction } from "@/lib/friend-request-engine";
+import { removeDirectChatRelationshipCompletely } from "@/lib/chat-session-remove";
 import { PageShell } from "@/components/ui/page-shell";
 import { pinyin } from "pinyin-pro";
 import { kvSet } from "@/lib/kv-db";
@@ -418,6 +419,17 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
                                     {isProcessing ? "处理中..." : "接受"}
                                 </button>
                             </div>
+                            <button
+                                onClick={() => {
+                                    removeDirectChatRelationshipCompletely(selectedRequest.characterId);
+                                    setSelectedRequest(null);
+                                    refresh();
+                                }}
+                                disabled={isProcessing}
+                                className="ui-btn ui-btn-ghost w-full text-[var(--c-danger)]"
+                            >
+                                清除申请及全部联系痕迹
+                            </button>
                         </div>
                     </div>
                 );

@@ -33,7 +33,7 @@ import {
     type GroupAdminAction,
 } from "@/lib/group-admin";
 import { clearChatOfflineTurns } from "@/lib/chat-offline-storage";
-import { removeChatSessionCompletely } from "@/lib/chat-session-remove";
+import { removeChatSessionCompletely, removeDirectChatRelationshipCompletely } from "@/lib/chat-session-remove";
 import { triggerDeleteFriendReaction } from "@/lib/friend-request-engine";
 import { loadCharacters } from "@/lib/character-storage";
 import { isAgentComputerConfigured } from "@/lib/agent-computer";
@@ -414,6 +414,7 @@ export function ChatSettingsPanel({
     const [showConfirmClearTools, setShowConfirmClearTools] = useState(false);
     const [showConfirmDeleteSession, setShowConfirmDeleteSession] = useState(false);
     const [showConfirmDelete, setShowConfirmDelete] = useState(false);
+    const [showConfirmForgetRelationship, setShowConfirmForgetRelationship] = useState(false);
     const [editingAlias, setEditingAlias] = useState(false);
     const [editingBilingualPrompt, setEditingBilingualPrompt] = useState(false);
     const [editingCSS, setEditingCSS] = useState(false);
@@ -653,6 +654,13 @@ export function ChatSettingsPanel({
         if (offlineHistoryBusy) return;
         removeChatSessionCompletely(session.id);
         setShowConfirmDeleteSession(false);
+        onSessionDeleted?.();
+    };
+
+    const handleForgetRelationship = () => {
+        if (offlineHistoryBusy || session.isGroup) return;
+        removeDirectChatRelationshipCompletely(session.contactId);
+        setShowConfirmForgetRelationship(false);
         onSessionDeleted?.();
     };
 
@@ -1242,6 +1250,24 @@ export function ChatSettingsPanel({
                         <div className="menu-label-group"><span className="menu-label menu-label-danger">删除好友</span></div>
                     </button>
                     )}
+                    {!session.isGroup && (
+                    <button
+                        className="menu-item"
+                        disabled={offlineHistoryBusy}
+                        onClick={() => {
+                            if (!offlineHistoryBusy) setShowConfirmForgetRelationship(true);
+                        }}
+                        style={offlineHistoryBusy ? { opacity: 0.55, cursor: "not-allowed" } : undefined}
+                    >
+                        <ChatInfoIcon icon={Trash2} color="var(--c-danger)" />
+                        <div className="menu-label-group">
+                            <span className="menu-label menu-label-danger">彻底清除联系痕迹</span>
+                            <span className="menu-desc">
+                                {offlineHistoryBusy ? "线下回复生成中，完成后再清除" : "删除好友、申请和该账号全部聊天，不触发对方重加"}
+                            </span>
+                        </div>
+                    </button>
+                    )}
                     <button className="menu-item" onClick={() => setShowConfirmClearTools(true)}>
                         <ChatInfoIcon icon={Code} color="var(--c-danger)" />
                         <div className="menu-label-group">
@@ -1548,6 +1574,19 @@ export function ChatSettingsPanel({
                         onDeleteFriend?.();
                     }}
                     onCancel={() => setShowConfirmDelete(false)}
+                />
+            )}
+
+            {showConfirmForgetRelationship && (
+                <ConfirmDialog
+                    title="彻底清除与该账号的联系痕迹？"
+                    message="将删除该角色账号的好友关系、待处理申请、线上与线下聊天记录，并停止本次删除触发的重新申请。角色卡、同一真人的其他账号及其他会话不受影响。此操作无法恢复。"
+                    icon={AlertCircle}
+                    variant="danger"
+                    confirmLabel="彻底清除"
+                    cancelLabel="取消"
+                    onConfirm={handleForgetRelationship}
+                    onCancel={() => setShowConfirmForgetRelationship(false)}
                 />
             )}
 

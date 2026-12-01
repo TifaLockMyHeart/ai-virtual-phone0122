@@ -2107,6 +2107,7 @@ export function replaceGroupResponseRound(
         reasoningText?: string;
         stateValues?: StateValue[];
         freshStateValues?: StateValue[];
+        stateTargetUserIdentityId?: string;
         senderCharacterId?: string;
         senderName?: string;
     }>,
