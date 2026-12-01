@@ -112,16 +112,22 @@ export function filterMemoryEntriesForUser(
 
     const identities = loadUserIdentities();
     const rootId = resolveUserIdentityRootId(userIdentityId, identities);
+    const userGroupMembers = getUserIdentityMembers(userIdentityId, identities);
     const aliasesKnown = doesCharacterKnowUserAliases(characterId, userIdentityId);
     const allowedOwnerIds = aliasesKnown
-        ? new Set(getUserIdentityMembers(userIdentityId, identities).map(identity => identity.id))
+        ? new Set(userGroupMembers.map(identity => identity.id))
         : new Set([userIdentityId]);
+    // Before this patch memories had no USER owner. Assign those legacy rows only
+    // to the original/root main account, never to every ungrouped alt account.
+    const legacyOwnerId = userGroupMembers.length > 1
+        ? rootId
+        : (identities[0]?.id ?? rootId);
 
     return entries.filter(entry => {
         const ownerId = typeof entry.metadata?.userIdentityId === "string"
             ? entry.metadata.userIdentityId
             : "";
-        if (!ownerId) return userIdentityId === rootId;
+        if (!ownerId) return userIdentityId === legacyOwnerId;
         return allowedOwnerIds.has(ownerId);
     });
 }
