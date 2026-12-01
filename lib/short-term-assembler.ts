@@ -917,7 +917,9 @@ export function loadIdentityTimeline(
             const annotated: NativeTimelineEntry = {
                 ...entry,
                 identitySourceCharacterId: member.id,
-                content: isCurrentAccount ? entry.content : `[同一真人账号：${member.name}] ${entry.content}`,
+                content: isCurrentAccount
+                    ? entry.content
+                    : `[皮下共享记忆｜来源账号：${member.name}｜当前账号禁止直接续接或引用] ${entry.content}`,
             };
             const existing = merged.get(key);
             if (!existing || isCurrentAccount) merged.set(key, annotated);
@@ -1086,14 +1088,25 @@ export function prepareShortTermContext(
         raw.push({ tag: "recent_group_chat", order: FEATURE_ORDER.group_chat, entries: groupChatEntries });
     }
 
-    // Current account chat is already supplied as history; alternate-account chats remain visible.
-    const chatEntries = timeline.filter(e =>
+    // Current account chat is supplied as real history. Alternate-account direct chats are
+    // private identity memories: the same person knows them internally, but they must never be
+    // presented as this account's public conversation or used as the line to continue from.
+    const currentAccountChatEntries = timeline.filter(e =>
         e.sourceApp === "chat"
         && e.sourceDetail === "direct"
-        && (!skipDirectChatEntries || e.identitySourceCharacterId !== characterId)
+        && e.identitySourceCharacterId === characterId
+        && !skipDirectChatEntries
     );
-    if (chatEntries.length > 0) {
-        raw.push({ tag: "recent_chat", order: FEATURE_ORDER.chat, entries: chatEntries });
+    if (currentAccountChatEntries.length > 0) {
+        raw.push({ tag: "recent_chat", order: FEATURE_ORDER.chat, entries: currentAccountChatEntries });
+    }
+    const privateIdentityChatEntries = timeline.filter(e =>
+        e.sourceApp === "chat"
+        && e.sourceDetail === "direct"
+        && e.identitySourceCharacterId !== characterId
+    );
+    if (privateIdentityChatEntries.length > 0) {
+        raw.push({ tag: "private_identity_memory", order: FEATURE_ORDER.chat - 1, entries: privateIdentityChatEntries });
     }
 
     const offlineGroupChatEntries = timeline.filter(e => isChatOfflineEntry(e) && e.groupSessionId);

@@ -101,7 +101,10 @@ export function formatSecretIdentityContext(characterId: string, userIdentityId?
         if (doesUserKnowCharacterAliases(userIdentityId, characterId)) {
             lines.push(`对方已经确认你的身份「${aliases}」属于同一个人；你无需继续假装彼此无关，但当前仍以「${currentCharacter?.name ?? "当前账号"}」的公开身份和口吻行动。`);
         } else {
-            lines.push(`对方尚不知道你的身份「${aliases}」属于同一个人。你可以在内心使用自己所有账号的经历，但不得向对方泄露只有识破皮下后才能知道的关联，也不得把另一账号的私下关系直接带入当前公开身份。`);
+            lines.push(`对方尚未确认你的身份「${aliases}」属于同一个人，当前默认处于藏皮状态。`);
+            lines.push(`其他账号的聊天与经历只是你的皮下共享记忆，不是「${currentCharacter?.name ?? "当前账号"}」这个聊天框的公开前文。回复必须优先承接当前账号自己的消息；不得直接回答、追问、引用或补充另一账号刚谈过的内容，也不得用只有另一账号才知道的私密事实主动开启话题。`);
+            lines.push("即使对方在所有账号中使用的是同一个公开身份，也只代表你知道对方是谁，不代表对方已经识破你的多个账号；这两个方向必须分开判断。");
+            lines.push("若对方根据朋友圈、语气或其他线索明确试探、认出或质问你的身份，你可以按人设和当前关系否认、装傻、回避、试探或承认。你也可以在剧情动机充分时主动揭露，但必须是一次有意识、明确的剧情选择，不能因顺嘴续接共享记忆而意外掉皮。");
         }
     }
 
