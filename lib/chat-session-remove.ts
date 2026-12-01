@@ -3,7 +3,7 @@
 // 还要把按 sessionId 散落在各处的状态一并收走，避免留下僵尸数据。
 // 单独成文件是因为 chat-storage 不能反向依赖 chat-offline-storage / follow-up-service。
 
-import { deleteChatSession, loadChatSessions, removeChatContact } from "./chat-storage";
+import { deleteChatSession, findChatSessionForCharacter, removeChatContact, resolveChatUserIdentityId } from "./chat-storage";
 import { clearChatOfflineTurns } from "./chat-offline-storage";
 import { cancelBackgroundGeneration, cancelFollowUp } from "./follow-up-service";
 import { clearTimedWakeSchedule } from "./timed-wake-storage";
@@ -53,12 +53,12 @@ export function removeDirectChatRelationshipCompletely(characterId: string): voi
     if (!characterId) return;
 
     // Stop a late LLM response from putting the request back after cleanup.
-    cancelFriendRequestGeneration(characterId);
-    clearRequestsForCharacter(characterId);
+    const userIdentityId = resolveChatUserIdentityId(characterId);
+    cancelFriendRequestGeneration(characterId, userIdentityId);
+    clearRequestsForCharacter(characterId, userIdentityId);
 
-    const sessionIds = loadChatSessions()
-        .filter(session => !session.isGroup && session.contactId === characterId)
-        .map(session => session.id);
+    const currentSession = findChatSessionForCharacter(characterId, userIdentityId);
+    const sessionIds = currentSession ? [currentSession.id] : [];
     for (const sessionId of sessionIds) {
         removeChatSessionCompletely(sessionId);
     }

@@ -10,6 +10,8 @@ import {
     pushChatMessage,
     addChatContact,
     createOrGetSession,
+    findChatSessionForCharacter,
+    resolveChatUserIdentityId,
     saveChatSessions,
 } from "./chat-storage";
 import { generateChatCompletion, flattenCompletionResult } from "./chat-engine";
@@ -28,10 +30,13 @@ import { kvSet, registerDynamicPrefix } from "./kv-db";
 
 const MAX_ROUNDS = 3;
 const reactionGenerations = new Map<string, number>();
-
-function beginFriendRequestGeneration(characterId: string): number {
-    const next = (reactionGenerations.get(characterId) ?? 0) + 1;
-    reactionGenerations.set(characterId, next);
+function reactionKey(characterId: string, userIdentityId = resolveChatUserIdentityId(characterId)): string {
+    return `${userIdentityId}\u0000${characterId}`;
+}
+function beginFriendRequestGeneration(characterId: string, userIdentityId = resolveChatUserIdentityId(characterId)): number {
+    const key = reactionKey(characterId, userIdentityId);
+    const next = (reactionGenerations.get(key) ?? 0) + 1;
+    reactionGenerations.set(key, next);
     return next;
 }
 
@@ -40,8 +45,9 @@ function beginFriendRequestGeneration(characterId: string): number {
  * cleanup can happen while the LLM request is still running; without this
  * guard the late response would recreate the friend request we just removed.
  */
-export function cancelFriendRequestGeneration(characterId: string): void {
-    reactionGenerations.set(characterId, (reactionGenerations.get(characterId) ?? 0) + 1);
+export function cancelFriendRequestGeneration(characterId: string, userIdentityId = resolveChatUserIdentityId(characterId)): void {
+    const key = reactionKey(characterId, userIdentityId);
+    reactionGenerations.set(key, (reactionGenerations.get(key) ?? 0) + 1);
 }
 
 /**
@@ -56,8 +62,7 @@ export async function triggerDeleteFriendReaction(characterId: string): Promise<
     const userName = resolveUserIdentity(characterId, "chat")?.name ?? "用户";
 
     // Find the session (still exists after contact removal)
-    const sessions = loadChatSessions();
-    const session = sessions.find(s => !s.isGroup && s.contactId === characterId);
+    const session = findChatSessionForCharacter(characterId);
     if (!session) return;
 
     // Push system message recording the deletion
@@ -82,13 +87,13 @@ export async function triggerRejectReaction(characterId: string): Promise<void> 
     if (!char) return;
 
     const userName = resolveUserIdentity(characterId, "chat")?.name ?? "用户";
-    const latest = getLatestRequestForCharacter(characterId);
+    const userIdentityId = resolveChatUserIdentityId(characterId);
+    const latest = getLatestRequestForCharacter(characterId, userIdentityId);
     const currentRound = latest?.round ?? 1;
 
     if (currentRound >= MAX_ROUNDS) return; // No more attempts
 
-    const sessions = loadChatSessions();
-    const session = sessions.find(s => !s.isGroup && s.contactId === characterId);
+    const session = findChatSessionForCharacter(characterId);
     if (!session) return;
 
     // Push system message recording the rejection
@@ -129,7 +134,7 @@ export async function handleAcceptFriendRequest(
     });
 
     // Clean up friend requests for this character
-    clearRequestsForCharacter(characterId);
+    clearRequestsForCharacter(characterId, session.userIdentityId);
     dispatchFriendRequestUpdated();
 
     // Reset autoReplied so the greeting flow doesn't interfere
@@ -180,7 +185,8 @@ async function generateAndStoreFriendRequest(
 
         // The relationship may have been purged while the model was replying.
         // In that case this result belongs to an obsolete deletion event.
-        if (reactionGenerations.get(characterId) !== generation) return;
+        const userIdentityId = session.userIdentityId || resolveChatUserIdentityId(characterId);
+        if (reactionGenerations.get(reactionKey(characterId, userIdentityId)) !== generation) return;
 
         if (parsed.action === "abandon") {
             // AI chose to give up — no friend request created
@@ -201,7 +207,7 @@ async function generateAndStoreFriendRequest(
             });
 
             // Store the friend request
-            addFriendRequest(characterId, parsed.message, round);
+            addFriendRequest(characterId, parsed.message, round, userIdentityId);
             dispatchFriendRequestUpdated();
             console.log(`[FriendRequest] AI sent friend request for ${characterId}, round ${round}: "${parsed.message.slice(0, 50)}..."`);
         }

@@ -1,7 +1,7 @@
 import {
     hydrateChatStorage,
     loadChatSessions,
-    removeChatContact,
+    removeAllChatContactsForCharacter,
     saveChatSessions,
     type ChatSession,
 } from "./chat-storage";
@@ -65,6 +65,6 @@ export async function removeCharacterChatReferences(characterId: string): Promis
         saveChatSessions(nextSessions);
     }
 
-    removeChatContact(characterId);
+    removeAllChatContactsForCharacter(characterId);
     privateSessionIds.forEach(removeChatSessionCompletely);
 }

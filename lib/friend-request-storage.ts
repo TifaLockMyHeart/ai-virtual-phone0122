@@ -1,103 +1,74 @@
 import { loadCharacters } from "./character-storage";
-import { loadChatContacts } from "./chat-storage";
+import { loadChatContacts, resolveChatUserIdentityId } from "./chat-storage";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
-// lib/friend-request-storage.ts
-// Friend request storage — manages pending/accepted/rejected friend requests
-// from AI characters after user deletes them.
+// Friend requests are partitioned by USER identity + character account.
 
 export type FriendRequest = {
     id: string;
     characterId: string;
-    message: string;         // AI's friend request message
+    userIdentityId?: string;
+    message: string;
     status: "pending" | "accepted" | "rejected" | "abandoned";
-    round: number;           // attempt number (1, 2, 3)
-    createdAt: string;       // ISO date
+    round: number;
+    createdAt: string;
 };
 
 const STORAGE_KEY = "ai_phone_friend_requests_v1";
 registerKvMigration(STORAGE_KEY);
 
-export function loadFriendRequests(): FriendRequest[] {
-    if (typeof window === "undefined") return [];
-    try {
-        const raw = kvGet(STORAGE_KEY);
-        return raw ? JSON.parse(raw) : [];
-    } catch {
-        return [];
-    }
-}
-
 function saveFriendRequests(requests: FriendRequest[]): void {
     if (typeof window === "undefined") return;
     kvSet(STORAGE_KEY, JSON.stringify(requests));
 }
-
-export function addFriendRequest(characterId: string, message: string, round: number): FriendRequest {
-    const all = loadFriendRequests();
+function loadAllFriendRequests(): FriendRequest[] {
+    if (typeof window === "undefined") return [];
+    try {
+        const parsed = JSON.parse(kvGet(STORAGE_KEY) || "[]");
+        if (!Array.isArray(parsed)) return [];
+        let changed = false;
+        const requests = (parsed as FriendRequest[]).map(request => {
+            if (request.userIdentityId) return request;
+            changed = true;
+            return { ...request, userIdentityId: resolveChatUserIdentityId(request.characterId) };
+        });
+        if (changed) saveFriendRequests(requests);
+        return requests;
+    } catch { return []; }
+}
+export function loadFriendRequests(): FriendRequest[] {
+    return loadAllFriendRequests().filter(r => r.userIdentityId === resolveChatUserIdentityId(r.characterId));
+}
+export function addFriendRequest(characterId: string, message: string, round: number, userIdentityId = resolveChatUserIdentityId(characterId)): FriendRequest {
+    const all = loadAllFriendRequests();
     const req: FriendRequest = {
         id: `freq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        characterId,
-        message,
-        status: "pending",
-        round,
+        characterId, userIdentityId, message, status: "pending", round,
         createdAt: new Date().toISOString(),
     };
-    all.push(req);
-    saveFriendRequests(all);
+    saveFriendRequests([...all, req]);
     return req;
 }
-
-export function updateFriendRequestStatus(
-    requestId: string,
-    status: FriendRequest["status"],
-): void {
-    const all = loadFriendRequests();
-    const idx = all.findIndex(r => r.id === requestId);
-    if (idx !== -1) {
-        all[idx].status = status;
-        saveFriendRequests(all);
-    }
+export function updateFriendRequestStatus(requestId: string, status: FriendRequest["status"]): void {
+    const all = loadAllFriendRequests();
+    const item = all.find(r => r.id === requestId);
+    if (item) { item.status = status; saveFriendRequests(all); }
 }
-
-/** Get all pending requests (for UI display). */
 export function getPendingFriendRequests(): FriendRequest[] {
-    const all = loadFriendRequests();
-    if (all.length === 0) return [];
-
-    const characterIds = new Set(loadCharacters().map(c => c.id));
-    const contactCharacterIds = new Set(loadChatContacts().map(c => c.characterId));
-    let changed = false;
-
-    const activeRequests = all.filter(r => {
-        if (r.status !== "pending") return true;
-        const stale = !characterIds.has(r.characterId) || contactCharacterIds.has(r.characterId);
-        if (stale) {
-            changed = true;
-            return false;
-        }
-        return true;
-    });
-
-    if (changed) saveFriendRequests(activeRequests);
-    return activeRequests.filter(r => r.status === "pending");
+    const all = loadAllFriendRequests();
+    const visible = all.filter(r => r.userIdentityId === resolveChatUserIdentityId(r.characterId));
+    const validCharacters = new Set(loadCharacters().map(c => c.id));
+    const contacts = new Set(loadChatContacts().map(c => c.characterId));
+    const stale = new Set(visible.filter(r => r.status === "pending" && (!validCharacters.has(r.characterId) || contacts.has(r.characterId))).map(r => r.id));
+    if (stale.size) saveFriendRequests(all.filter(r => !stale.has(r.id)));
+    return visible.filter(r => r.status === "pending" && !stale.has(r.id));
 }
-
-/** Get the latest request for a character (any status). */
-export function getLatestRequestForCharacter(characterId: string): FriendRequest | null {
-    const all = loadFriendRequests().filter(r => r.characterId === characterId);
-    if (all.length === 0) return null;
-    return all[all.length - 1];
+export function getLatestRequestForCharacter(characterId: string, userIdentityId = resolveChatUserIdentityId(characterId)): FriendRequest | null {
+    const list = loadAllFriendRequests().filter(r => r.characterId === characterId && r.userIdentityId === userIdentityId);
+    return list.length ? list[list.length - 1] : null;
 }
-
-/** Clean up all requests for a character (e.g., after accepting). */
-export function clearRequestsForCharacter(characterId: string): void {
-    const all = loadFriendRequests();
-    saveFriendRequests(all.filter(r => r.characterId !== characterId));
+export function clearRequestsForCharacter(characterId: string, userIdentityId = resolveChatUserIdentityId(characterId)): void {
+    saveFriendRequests(loadAllFriendRequests().filter(r => !(r.characterId === characterId && r.userIdentityId === userIdentityId)));
 }
-
-/** Dispatch event for UI refresh. */
 export function dispatchFriendRequestUpdated(): void {
-    if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("friend-requests-updated"));
-    }
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("friend-requests-updated"));
 }

@@ -32,6 +32,7 @@ import {
     loadPresets,
     loadWorldBooks,
     loadRegexes,
+    loadUserIdentities,
     resolveUserIdentity,
 } from "./settings-storage";
 import { assemblePromptPayload, applyOutputRegex, type LLMMessage, type LLMContentPart } from "./llm-prompt-assembler";
@@ -1860,7 +1861,10 @@ export async function buildChatPromptMessages(
         ? []
         : (activeSlot.regexIds || []).map(id => allRegexes.find(r => r.id === id)).filter(Boolean) as typeof allRegexes;
 
-    const userIdentity = resolveUserIdentity(character.id, resolvedAppId);
+    const boundUserIdentity = resolveUserIdentity(character.id, resolvedAppId);
+    const userIdentity = session.userIdentityId
+        ? loadUserIdentities().find(identity => identity.id === session.userIdentityId) || boundUserIdentity
+        : boundUserIdentity;
     const attachedImages = config.enableImageRecognition === true ? options?.attachedImages : undefined;
     const historyForPrompt: ChatMessage[] = attachedImages?.length
         ? [
@@ -1951,7 +1955,7 @@ export async function buildChatPromptMessages(
         userIdentity,
         appId: resolvedAppId,
         appTags: effectiveAppTags,
-        initialStateValues: getLatestCharacterStateValues(character.id),
+        initialStateValues: getLatestCharacterStateValues(character.id, { userIdentityId: userIdentity?.id }),
         followUpCount: options?.followUpCount,
         followUpDelay: options?.followUpDelay,
         timedWakeElapsedMinutes: options?.timedWakeElapsedMinutes,

@@ -54,10 +54,11 @@ function sessionActivityTime(session: ChatSession): number {
 }
 
 function duplicateKey(session: ChatSession): string | null {
-    if (!session.isGroup) return `direct:${session.contactId}`;
+    const accountId = session.userIdentityId || "legacy";
+    if (!session.isGroup) return `direct:${accountId}:${session.contactId}`;
     const members = [...(session.participantIds || [])].sort();
     if (members.length === 0) return null;
-    return `group:${session.isSpectator ? "1" : "0"}:${members.join(",")}`;
+    return `group:${accountId}:${session.isSpectator ? "1" : "0"}:${members.join(",")}`;
 }
 
 export function findDuplicateSessionGroups(): DuplicateSessionGroup[] {
