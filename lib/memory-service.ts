@@ -6,6 +6,7 @@ import { loadMemoryEntriesByType } from "./memory-storage";
 import { resolveAuxiliaryApiConfig } from "./settings-storage";
 import { generateEmbedding, resolveEmbeddingModel, cosineSimilarity } from "./memory-embedding";
 import { estimateTokens } from "./token-counter";
+import { getCharacterIdentityMembers } from "./character-identity";
 
 /**
  * Retrieve relevant long-term memories for prompt injection.
@@ -20,7 +21,7 @@ export async function retrieveMemoriesForPrompt(
     currentContext: string,
     config: MemoryConfig
 ): Promise<MemoryEntry[]> {
-    const longTermEntries = await loadMemoryEntriesByType(characterId, "long_term");
+    const longTermEntries = await loadIdentityMemoryEntries(characterId, "long_term");
     if (longTermEntries.length === 0 || !currentContext.trim()) return [];
 
     const budget = config.longTermTokenBudget;
@@ -64,7 +65,7 @@ export async function retrieveCoreMemoriesForPrompt(
     characterId: string,
     config: MemoryConfig,
 ): Promise<MemoryEntry[]> {
-    const coreEntries = await loadMemoryEntriesByType(characterId, "core");
+    const coreEntries = await loadIdentityMemoryEntries(characterId, "core");
     if (coreEntries.length === 0) return [];
 
     const sorted = [...coreEntries].sort((a, b) => {
@@ -77,6 +78,17 @@ export async function retrieveCoreMemoriesForPrompt(
     });
 
     return fillByBudget(sorted, config.coreMemoryTokenBudget);
+}
+
+async function loadIdentityMemoryEntries(
+    characterId: string,
+    type: "long_term" | "core",
+): Promise<MemoryEntry[]> {
+    const memberIds = getCharacterIdentityMembers(characterId).map(member => member.id);
+    const groups = await Promise.all(memberIds.map(id => loadMemoryEntriesByType(id, type)));
+    const unique = new Map<string, MemoryEntry>();
+    for (const entry of groups.flat()) unique.set(entry.id, entry);
+    return Array.from(unique.values());
 }
 
 /** Pick entries in order until token budget is exhausted. */

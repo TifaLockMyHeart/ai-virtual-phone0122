@@ -22,7 +22,7 @@ import {
     getLastCoreSummarizedTimestamp,
 } from "@/lib/memory-storage";
 import { hydrateChatStorage } from "@/lib/chat-storage";
-import { loadNativeTimeline, type NativeTimelineEntry } from "@/lib/short-term-assembler";
+import { loadIdentityTimeline, type NativeTimelineEntry } from "@/lib/short-term-assembler";
 import { runSummarizationPipeline } from "@/lib/memory-summarizer";
 import { runCoreMemoryPipeline } from "@/lib/core-memory-builder";
 import { resolveAuxiliaryApiConfig, resolveUserIdentity } from "@/lib/settings-storage";
@@ -248,13 +248,13 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
         if (isCancelled?.()) return;
         setCharacters(infos);
 
-        // 短期计数逐个异步补齐：loadNativeTimeline 是全量组装，重数据账号
+        // 短期计数逐个异步补齐：loadIdentityTimeline 是全量组装，重数据账号
         // 在循环里同步跑完会长时间卡死主线程、瞬时吃掉大量内存
         for (const info of infos) {
             await new Promise(resolve => setTimeout(resolve, 0));
             if (isCancelled?.()) return;
             let stCount = 0;
-            try { stCount = loadNativeTimeline(info.character.id).length; } catch { /* ignore */ }
+            try { stCount = loadIdentityTimeline(info.character.id).length; } catch { /* ignore */ }
             if (isCancelled?.()) return;
             setCharacters(prev => prev.map(item =>
                 item.character.id === info.character.id ? { ...item, shortTermCount: stCount } : item));
@@ -284,7 +284,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
         }
         // Native timeline is sync (localStorage) — no await needed.
         // 只取最近一段（全量可能几万条），防止解析+渲染把 iOS Safari 内存顶爆
-        const timeline = loadNativeTimeline(charId).slice(-MEMORY_TIMELINE_ENTRY_CAP);
+        const timeline = loadIdentityTimeline(charId).slice(-MEMORY_TIMELINE_ENTRY_CAP);
         setShortTermEvents(timeline.filter(e =>
             !(e.sourceApp === "moments" && e.postAuthorType === "user")
             && !(e.sourceApp === "interview_magazine" && e.sourceDetail === "interview_shared_issue")
@@ -349,7 +349,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
             const afterTimestamp = range === "all"
                 ? undefined
                 : sinceTimestamp ?? getLastSummarizedTimestamp(selectedCharId) ?? undefined;
-            const timelineCount = loadNativeTimeline(
+            const timelineCount = loadIdentityTimeline(
                 selectedCharId,
                 afterTimestamp ? { afterTimestamp } : undefined,
             ).length;

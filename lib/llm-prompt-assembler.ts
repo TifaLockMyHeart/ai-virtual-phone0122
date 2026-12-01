@@ -17,6 +17,7 @@ import { formatCharacterRelationsForPrompt } from "./character-world-storage";
 import { buildCharacterTimeContext, buildGroupTimeContext, type CharacterTimeContext } from "./character-time";
 import { formatShoppingPaymentRequestHistory } from "./shopping-payment-request";
 import { buildGroupAdminBracketText } from "./group-admin";
+import { formatCharacterIdentityContext } from "./character-identity";
 
 export type LLMMessageRole = "system" | "user" | "assistant" | "tool";
 export type LLMToolCallPayload = { id: string; name: string; args: Record<string, unknown>; thoughtSignature?: string };
@@ -411,8 +412,12 @@ function getMarkerContent(
     dwellingContext?: string,
 ): string | null {
     switch (identifier) {
-        case "charDescription":
-            return `You are ${character.name}.\n${character.persona}`;
+        case "charDescription": {
+            const identityContext = formatCharacterIdentityContext(character.id);
+            return [`You are ${character.name}.\n${character.persona}`, identityContext]
+                .filter(Boolean)
+                .join("\n\n");
+        }
         case "charPersonality":
             return character.personality?.trim() || null;
         case "personaDescription":
@@ -655,7 +660,8 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         engine.lastUserMessage = history.filter(m => m.role === "user").pop()?.content ?? "";
         engine.lastCharMessage = history.filter(m => m.role === "assistant").pop()?.content ?? "";
         engine.lastMessage = history.length > 0 ? history[history.length - 1].content : "";
-        engine.description = character.persona ?? "";
+        const identityContext = formatCharacterIdentityContext(character.id);
+        engine.description = [character.persona ?? "", identityContext].filter(Boolean).join("\n\n");
         engine.personality = character.personality ?? "";
         engine.persona = userIdentity?.bio ?? "";
         engine.stateStr = stateStr;

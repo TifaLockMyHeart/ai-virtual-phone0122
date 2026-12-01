@@ -8,6 +8,7 @@ export type Character = {
   wechatID?: string;     // 手机号格式的微信号
   personality?: string;    // 角色性格
   timeZone?: string;       // IANA 时区，例如 America/New_York；空值表示跟随系统时间
+  identityGroupId?: string; // 同一真人多账号：指向主账号角色 ID；账号人设独立、记忆与经历共享
   tags?: string[];
   createdAt: string;
   updatedAt: string;

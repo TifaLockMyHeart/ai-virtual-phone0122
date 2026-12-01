@@ -7,6 +7,7 @@ import { isReadingDiscussMessage, isSystemInstructionMessage, loadChatSessions, 
 import { buildGroupAdminBracketText } from "./group-admin";
 import { loadMomentPosts, loadMomentComments } from "./moments-storage";
 import { loadCharacters } from "./character-storage";
+import { getCharacterIdentityMembers } from "./character-identity";
 import { resolveUserIdentity } from "./settings-storage";
 import { loadMemoryConfig } from "./memory-storage";
 import type { MemoryConfig } from "./memory-types";
@@ -64,6 +65,8 @@ export type NativeTimelineEntry = {
     customAppId?: string;
     customAppName?: string;
     customAppLabel?: string;
+    /** Character account that supplied this event when same-person accounts are merged. */
+    identitySourceCharacterId?: string;
 };
 
 export type NativeMomentComment = {
@@ -890,6 +893,42 @@ function truncateTimelineByTokenBudget(
  * 记忆来源 settings. Applies to every consumer of the timeline — the
  * short-term context assembler as well as long-term summarization.
  */
+/**
+ * Merge the native timelines of all accounts that represent the same real person.
+ */
+export function loadIdentityTimeline(
+    characterId: string,
+    options?: Parameters<typeof loadNativeTimeline>[1],
+): NativeTimelineEntry[] {
+    const characters = loadCharacters();
+    const members = getCharacterIdentityMembers(characterId, characters);
+    if (members.length <= 1) {
+        return loadNativeTimeline(characterId, options).map(entry => ({
+            ...entry,
+            identitySourceCharacterId: characterId,
+        }));
+    }
+
+    const merged = new Map<string, NativeTimelineEntry>();
+    for (const member of members) {
+        const isCurrentAccount = member.id === characterId;
+        for (const entry of loadNativeTimeline(member.id, options)) {
+            const key = `${entry.sourceApp}:${entry.sourceDetail ?? ""}:${entry.id}:${entry.timestamp}`;
+            const annotated: NativeTimelineEntry = {
+                ...entry,
+                identitySourceCharacterId: member.id,
+                content: isCurrentAccount ? entry.content : `[同一真人账号：${member.name}] ${entry.content}`,
+            };
+            const existing = merged.get(key);
+            if (!existing || isCurrentAccount) merged.set(key, annotated);
+        }
+    }
+
+    return Array.from(merged.values()).sort(
+        (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    );
+}
+
 export function filterTimelineByAllowedSources(
     entries: NativeTimelineEntry[],
     allowed?: MemoryConfig["shortTermAllowedSources"],
@@ -938,7 +977,7 @@ export function prepareShortTermContext(
     unifiedRecentItems: UnifiedRecentItem[];
 } {
     const timeAware = resolvePromptTimeAware(options?.timeAware);
-    let timeline = loadNativeTimeline(characterId, {
+    let timeline = loadIdentityTimeline(characterId, {
         userName: options?.userName,
         appId: appId as import("./settings-types").ContentAppId,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
@@ -1047,12 +1086,14 @@ export function prepareShortTermContext(
         raw.push({ tag: "recent_group_chat", order: FEATURE_ORDER.group_chat, entries: groupChatEntries });
     }
 
-    // Direct chat from timeline — skipped only when the current history already comes from chat/group_chat.
-    if (!skipDirectChatEntries) {
-        const chatEntries = timeline.filter(e => e.sourceApp === "chat" && e.sourceDetail === "direct");
-        if (chatEntries.length > 0) {
-            raw.push({ tag: "recent_chat", order: FEATURE_ORDER.chat, entries: chatEntries });
-        }
+    // Current account chat is already supplied as history; alternate-account chats remain visible.
+    const chatEntries = timeline.filter(e =>
+        e.sourceApp === "chat"
+        && e.sourceDetail === "direct"
+        && (!skipDirectChatEntries || e.identitySourceCharacterId !== characterId)
+    );
+    if (chatEntries.length > 0) {
+        raw.push({ tag: "recent_chat", order: FEATURE_ORDER.chat, entries: chatEntries });
     }
 
     const offlineGroupChatEntries = timeline.filter(e => isChatOfflineEntry(e) && e.groupSessionId);

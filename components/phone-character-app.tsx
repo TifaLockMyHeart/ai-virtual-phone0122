@@ -54,6 +54,7 @@ import { notifyMascotPageContext } from "@/lib/mascot-events";
 import { kvGet, kvSet } from "@/lib/kv-db";
 import { normalizeTimeZone } from "@/lib/character-time";
 import { removeCharacterChatReferences } from "@/lib/character-chat-cleanup";
+import { getCharacterIdentityMembers, resolveCharacterIdentityRootId } from "@/lib/character-identity";
 
 type ViewType = "list" | "detail";
 
@@ -295,6 +296,7 @@ export function PhoneCharacterApp({ onClose, onNotice }: PhoneCharacterAppProps)
         {view.type === "detail" && (
           <CharArchiveView
             char={view.id ? (characters.find((c) => c.id === view.id) ?? createCharacter({ name: "", persona: "", avatar: null })) : createCharacter({ name: "", persona: "", avatar: null })}
+            allCharacters={characters}
             isEditing={view.isEditing}
             isExisting={Boolean(view.id)}
             onBack={handleBackFromDetail}
@@ -1838,6 +1840,7 @@ function DraggableNode({
 
 function CharArchiveView({
   char,
+  allCharacters = [],
   isEditing = false,
   isExisting = false,
   onBack,
@@ -1852,6 +1855,7 @@ function CharArchiveView({
   dummy,
 }: {
   char: Character;
+  allCharacters?: Character[];
   isEditing?: boolean;
   isExisting?: boolean;
   onBack: () => void;
@@ -1879,6 +1883,7 @@ function CharArchiveView({
   const [briefPersona, setBriefPersona] = useState(char.briefPersona || "");
   const [briefBusy, setBriefBusy] = useState(false);
   const [briefError, setBriefError] = useState("");
+  const [identityLinkId, setIdentityLinkId] = useState(char.identityGroupId || "");
   const [timeZone, setTimeZone] = useState(char.timeZone || "");
   const [tags, setTags] = useState<string[]>(char.tags || []);
   const [tagInput, setTagInput] = useState("");
@@ -1971,6 +1976,7 @@ function CharArchiveView({
     if (persona !== (char.persona || "")) return true;
     if (personality !== (char.personality || "")) return true;
     if (briefPersona !== (char.briefPersona || "")) return true;
+    if (identityLinkId !== (char.identityGroupId || "")) return true;
     if (timeZone !== (char.timeZone || "")) return true;
     if (avatar !== (char.avatar || null)) return true;
     if (polaroidStyle !== (char.polaroidStyle ?? 0)) return true;
@@ -1998,6 +2004,7 @@ function CharArchiveView({
       setPersonality(char.personality || "");
       setBriefPersona(char.briefPersona || "");
       setBriefError("");
+      setIdentityLinkId(char.identityGroupId || "");
       setTimeZone(char.timeZone || "");
       setTimeZoneSearch(char.timeZone || "");
       setShowTimeZonePicker(false);
@@ -2054,6 +2061,9 @@ function CharArchiveView({
   function commitSave(createVersion: boolean) {
     const trimmedTimeZone = timeZone.trim();
     const normalizedTimeZone = trimmedTimeZone ? normalizeTimeZone(trimmedTimeZone) : undefined;
+    const resolvedIdentityRoot = identityLinkId
+      ? resolveCharacterIdentityRootId(identityLinkId, allCharacters)
+      : undefined;
     if (onSave) {
       const trimmedBrief = briefPersona.trim();
       onSave({
@@ -2066,6 +2076,9 @@ function CharArchiveView({
           ? (trimmedBrief !== (char.briefPersona || "").trim() ? new Date().toISOString() : char.briefPersonaUpdatedAt)
           : undefined,
         timeZone: normalizedTimeZone,
+        identityGroupId: resolvedIdentityRoot && resolvedIdentityRoot !== char.id
+          ? resolvedIdentityRoot
+          : undefined,
         tags,
         avatar: avatar ?? null,
         polaroidStyle,
@@ -2116,6 +2129,10 @@ function CharArchiveView({
   }
 
   // Helper limits
+  const identityMembers = isExisting
+    ? getCharacterIdentityMembers(char.id, allCharacters)
+    : [];
+  const linkedIdentityAccounts = identityMembers.filter(member => member.id !== char.id);
   const personaText = persona || "NO DATA AVAILABLE.";
   const timeZoneOptions = getCharacterTimeZoneOptions(timeZone || timeZoneSearch);
   const timeZoneQuery = timeZoneSearch.trim().toLowerCase();
@@ -2377,6 +2394,44 @@ function CharArchiveView({
             )}
           </div>
         </div>
+
+        {isExisting && (
+          <div className="mb-5 rounded-xl border border-[var(--c-panel-border)] bg-[var(--c-panel-bg)] p-4">
+            <div className="ts-11 font-bold tracking-[0.12em] opacity-70">SAME PERSON · 同一真人账号</div>
+            {isEditing ? (
+              <>
+                <select
+                  className="mt-3 w-full rounded-lg border border-[var(--c-input-border)] bg-[var(--c-input-bg)] px-3 py-2 text-[var(--c-text)]"
+                  value={identityLinkId}
+                  onChange={event => setIdentityLinkId(event.target.value)}
+                >
+                  <option value="">独立账号 / 当前账号作为主账号</option>
+                  {allCharacters
+                    .filter(candidate => candidate.id !== char.id)
+                    .map(candidate => (
+                      <option key={candidate.id} value={candidate.id}>
+                        与「{candidate.name}」属于同一个人
+                      </option>
+                    ))}
+                </select>
+                <p className="mt-2 ts-11 leading-relaxed opacity-65">
+                  关联后会共享私聊、朋友圈互动、日记、应用经历及长期记忆；姓名、人设、语气、聊天窗口和状态栏仍各自独立。
+                </p>
+              </>
+            ) : linkedIdentityAccounts.length > 0 ? (
+              <p className="mt-2 ts-12 leading-relaxed">
+                同一真人的其他账号：{linkedIdentityAccounts.map(member => member.name).join("、")}
+              </p>
+            ) : (
+              <p className="mt-2 ts-12 opacity-55">尚未关联其他账号</p>
+            )}
+            {isEditing && !char.identityGroupId && linkedIdentityAccounts.length > 0 && (
+              <p className="mt-2 ts-11 font-medium opacity-75">
+                当前账号是主账号；已连接：{linkedIdentityAccounts.map(member => member.name).join("、")}。如需解除，请编辑对应小号并改为独立账号。
+              </p>
+            )}
+          </div>
+        )}
 
         {isEditing && (
           <div className="char-wall-settings">
