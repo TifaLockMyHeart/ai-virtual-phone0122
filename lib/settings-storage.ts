@@ -1026,7 +1026,8 @@ export function resolveBinding(
         if (slot.apiConfigId) resolved.apiConfigId = slot.apiConfigId;
         if (slot.voiceConfigId) resolved.voiceConfigId = slot.voiceConfigId;
         if (slot.presetId) resolved.presetId = slot.presetId;
-        if (slot.userIdentityId) resolved.userIdentityId = slot.userIdentityId;
+        // USER identity is a native account switch, not a per-character/app binding.
+        // Only globalDefaults.userIdentityId may select the active account.
         if (slot.worldBookIds && slot.worldBookIds.length > 0) resolved.worldBookIds = [...slot.worldBookIds];
         if (slot.regexIds && slot.regexIds.length > 0) resolved.regexIds = [...slot.regexIds];
     };
@@ -1183,19 +1184,65 @@ export function saveUserIdentities(identities: UserIdentity[]): void {
 }
 
 /**
- * Resolve user identity through the binding cascade:
- *   global defaults → character defaults → app overrides.
- * Falls back to first identity if binding has no userIdentityId set.
+ * Return the currently active native USER account.
+ * Character/app arguments are kept for API compatibility, but can no longer
+ * override the active account.
  */
-export function resolveUserIdentity(characterId?: string, appId?: string): UserIdentity | null {
+export function resolveUserIdentity(_characterId?: string, _appId?: string): UserIdentity | null {
     const identities = loadUserIdentities();
     if (identities.length === 0) return null;
-    const config = loadBindingConfig();
-    const resolved = resolveBinding(config, characterId, appId);
-    if (resolved.userIdentityId) {
-        return identities.find(i => i.id === resolved.userIdentityId) || identities[0];
-    }
-    return identities[0];
+    const activeId = loadBindingConfig().globalDefaults.userIdentityId;
+    return identities.find(identity => identity.id === activeId) ?? identities[0];
+}
+
+export function getActiveUserIdentityId(): string | undefined {
+    return resolveUserIdentity()?.id;
+}
+
+/**
+ * Switch the whole Float instance to one USER account.
+ * Also removes legacy per-character/app USER bindings so old configuration can
+ * never silently switch the account back.
+ */
+export function setActiveUserIdentity(identityId: string): boolean {
+    const identities = loadUserIdentities();
+    if (!identities.some(identity => identity.id === identityId)) return false;
+
+    const stripUserIdentity = (slot: BindingSlot): BindingSlot => {
+        if (!slot.userIdentityId) return slot;
+        const { userIdentityId: _legacyUserIdentityId, ...rest } = slot;
+        return rest;
+    };
+    const stripSlotMap = (
+        slots: Partial<Record<string, BindingSlot>> | undefined,
+    ): Partial<Record<string, BindingSlot>> | undefined => {
+        if (!slots) return undefined;
+        const next: Partial<Record<string, BindingSlot>> = {};
+        for (const [key, slot] of Object.entries(slots)) {
+            next[key] = slot ? stripUserIdentity(slot) : slot;
+        }
+        return next;
+    };
+
+    const current = loadBindingConfig();
+    const next: BindingConfig = {
+        ...current,
+        globalDefaults: {
+            ...stripUserIdentity(current.globalDefaults),
+            userIdentityId: identityId,
+        },
+        appDefaults: stripSlotMap(current.appDefaults),
+        characterBindings: current.characterBindings.map(binding => ({
+            ...binding,
+            defaults: stripUserIdentity(binding.defaults),
+            appOverrides: stripSlotMap(binding.appOverrides) ?? {},
+        })),
+    };
+    saveBindingConfig(next);
+    window.dispatchEvent(new CustomEvent("active-user-identity-changed", {
+        detail: { userIdentityId: identityId },
+    }));
+    return true;
 }
 
 // --- Migration from legacy CharacterSettingsOverride ---

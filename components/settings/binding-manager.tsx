@@ -14,7 +14,6 @@ import {
     Mic,
     RotateCcw,
     User,
-    UserPlus,
     Wrench,
     X,
     type LucideIcon,
@@ -364,7 +363,6 @@ export function BindingManager() {
         if (slot.apiConfigId) count++;
         if (slot.voiceConfigId) count++;
         if (slot.presetId) count++;
-        if (slot.userIdentityId) count++;
         if (slot.worldBookIds && slot.worldBookIds.length > 0) count++;
         if ((!appId || canBindRegexInApp(appId)) && slot.regexIds && slot.regexIds.length > 0) count++;
         return count;
@@ -377,7 +375,6 @@ export function BindingManager() {
             binding.defaults.apiConfigId ||
             binding.defaults.voiceConfigId ||
             binding.defaults.presetId ||
-            binding.defaults.userIdentityId ||
             (binding.defaults.worldBookIds && binding.defaults.worldBookIds.length > 0) ||
             (binding.defaults.regexIds && binding.defaults.regexIds.length > 0) ||
             Object.keys(binding.appOverrides).length > 0
@@ -619,7 +616,6 @@ export function BindingManager() {
                 <div className="binding-global-compact-row" data-count={compactFields.length}>
                     {compactFields.map(field => renderBindingCard(field, "small"))}
                 </div>
-                {renderBindingCard("userIdentityId", "wide")}
             </div>
         );
     };
@@ -632,10 +628,10 @@ export function BindingManager() {
         renderBindingSlotCards(currentSlot, inheritLabel, setActiveSlotSheetField)
     );
 
-    // 全局层不允许"未设置"的三项（API/预设/身份）：留空只会触发静默兜底，
-    // 直接把兜底值落进存储并去掉未设置选项，所见即所得
+    // USER identity is switched in「用户身份」and is no longer exposed here.
+    // API and preset remain required global fields.
     const isRequiredGlobalField = (field: BindingField): boolean =>
-        field === "apiConfigId" || field === "presetId" || field === "userIdentityId";
+        field === "apiConfigId" || field === "presetId";
 
     const renderGlobalPickerSheet = () => {
         if (!activeGlobalSheetField) return null;
@@ -965,17 +961,7 @@ export function BindingManager() {
             {level === "global" && (
                 <>
                     <section className="flex flex-col gap-3">
-                        <div className="flex items-center justify-between gap-3">
-                            <p className="settings-menu-section-title min-w-0">Global Defaults</p>
-                            <button
-                                type="button"
-                                onClick={() => setShowCharacterPicker(true)}
-                                className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[18px] bg-black px-3 text-[calc(11px*var(--app-text-scale,1))] font-bold text-white shadow-sm transition-all hover:bg-gray-800 hover:shadow-md active:scale-95 focus:outline-none"
-                            >
-                                <UserPlus size={14} strokeWidth={1.8} />
-                                为角色配置专属绑定
-                            </button>
-                        </div>
+                        <p className="settings-menu-section-title min-w-0">Global Defaults</p>
                         {renderGlobalSlotCards()}
                     </section>
 

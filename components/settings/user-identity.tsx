@@ -3,7 +3,12 @@
 import { useState, useEffect, useCallback, useContext } from "react";
 import { Plus, User, Trash2, FileEdit, AlertCircle, Camera, Link, X, Check } from "lucide-react";
 import { SettingsContext } from "../phone-settings-app";
-import { loadUserIdentities, saveUserIdentities } from "@/lib/settings-storage";
+import {
+    getActiveUserIdentityId,
+    loadUserIdentities,
+    saveUserIdentities,
+    setActiveUserIdentity,
+} from "@/lib/settings-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import { resolveCharacterIdentityRootId } from "@/lib/character-identity";
 import { getUserIdentityMembers, resolveUserIdentityRootId } from "@/lib/user-identity-group";
@@ -78,16 +83,18 @@ export function UserIdentitySettings() {
     const [editingId, setEditingId] = useState<string | null>(null);
     const [isNewIdentity, setIsNewIdentity] = useState(false);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+    const [activeIdentityId, setActiveIdentityId] = useState<string | undefined>(undefined);
     const [, setKnowledgeVersion] = useState(0);
 
     useEffect(() => {
         const saved = loadUserIdentities();
-        if (saved.length > 0) {
-            setIdentitiesRaw(saved);
-        } else {
-            setIdentitiesRaw(DEFAULT_IDENTITIES);
-            saveUserIdentities(DEFAULT_IDENTITIES);
-        }
+        const initial = saved.length > 0 ? saved : DEFAULT_IDENTITIES;
+        if (saved.length === 0) saveUserIdentities(DEFAULT_IDENTITIES);
+        setIdentitiesRaw(initial);
+
+        const activeId = getActiveUserIdentityId() ?? initial[0]?.id;
+        setActiveIdentityId(activeId);
+        if (activeId) setActiveUserIdentity(activeId);
     }, []);
 
     const setIdentities = useCallback((next: UserIdentity[]) => {
@@ -128,8 +135,19 @@ export function UserIdentitySettings() {
         setIdentities(identities.map(i => i.id === id ? { ...i, ...updates } : i));
     };
 
+    const activateIdentity = useCallback((id: string) => {
+        if (!setActiveUserIdentity(id)) return;
+        setActiveIdentityId(id);
+        // A full refresh clears any mounted chat/contact state from the previous account.
+        window.setTimeout(() => window.location.reload(), 80);
+    }, []);
+
     const removeIdentity = (id: string) => {
         const next = identities.filter(i => i.id !== id);
+        if (activeIdentityId === id && next[0]) {
+            setActiveUserIdentity(next[0].id);
+            setActiveIdentityId(next[0].id);
+        }
         setIdentities(next);
         if (editingId === id) {
             setEditingId(null);
@@ -139,8 +157,11 @@ export function UserIdentitySettings() {
 
     return (
         <div className="flex flex-col gap-6">
-            <div className="flex items-center">
+            <div className="flex flex-col gap-2">
                 <h2 className="m-0 mx-2 ts-28 font-bold italic leading-none text-black">User Identity</h2>
+                <p className="menu-desc mx-2">
+                    选择一个身份作为当前使用号码。切换后，好友、聊天与私人记忆会进入该号码自己的空间。
+                </p>
             </div>
 
             {identities.length === 0 ? (
@@ -161,23 +182,38 @@ export function UserIdentitySettings() {
                     {identities.map(identity => (
                         <div
                             key={identity.id}
-                            className="ui-config-card min-w-0 cursor-pointer overflow-hidden"
+                            className={`ui-config-card min-w-0 cursor-pointer overflow-hidden ${activeIdentityId === identity.id ? "ring-2 ring-black ring-offset-1" : ""}`}
                             style={{ aspectRatio: "3 / 2", padding: "12px", justifyContent: "space-between" }}
                             role="button"
                             tabIndex={0}
-                            aria-label={`编辑 ${identity.name || "身份"}`}
-                            onClick={() => setEditingId(identity.id)}
+                            aria-label={activeIdentityId === identity.id
+                                ? `编辑 ${identity.name || "身份"}`
+                                : `切换为 ${identity.name || "身份"}`}
+                            onClick={() => {
+                                if (activeIdentityId === identity.id) setEditingId(identity.id);
+                                else activateIdentity(identity.id);
+                            }}
                             onKeyDown={(event) => {
                                 if (event.target !== event.currentTarget) return;
                                 if (event.key === "Enter" || event.key === " ") {
                                     event.preventDefault();
-                                    setEditingId(identity.id);
+                                    if (activeIdentityId === identity.id) setEditingId(identity.id);
+                                    else activateIdentity(identity.id);
                                 }
                             }}
                         >
                             <div className="min-w-0 flex flex-col gap-1">
-                                <span className="truncate text-[calc(14.4px*var(--app-text-scale,1))] font-bold leading-tight text-[var(--c-text-title)]">{identity.name || "未命名身份"}</span>
-                                <span className="menu-desc truncate">{identity.occupation || identity.bio || identity.gender || "未填写身份信息"}</span>
+                                <div className="flex min-w-0 items-center gap-2">
+                                    <span className="truncate text-[calc(14.4px*var(--app-text-scale,1))] font-bold leading-tight text-[var(--c-text-title)]">{identity.name || "未命名身份"}</span>
+                                    {activeIdentityId === identity.id && (
+                                        <span className="shrink-0 rounded-full bg-black px-2 py-0.5 text-[10px] font-bold text-white">当前使用</span>
+                                    )}
+                                </div>
+                                <span className="menu-desc truncate">
+                                    {activeIdentityId === identity.id
+                                        ? (identity.occupation || identity.bio || identity.gender || "未填写身份信息")
+                                        : "点击切换到此号码"}
+                                </span>
                             </div>
                             <div className="flex items-end justify-between gap-2">
                                 {identity.avatarUrl ? (
