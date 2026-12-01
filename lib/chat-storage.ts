@@ -9,6 +9,7 @@ import {
 } from "./chat-db";
 import { resolveUserIdentity } from "./settings-storage";
 import { loadCharacters } from "./character-storage";
+import { getCharacterIdentityMembers } from "./character-identity";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import { emitChatPluginEvent, runChatPluginTransformSync } from "./chat-plugin-hooks";
 import { parseAIResponse } from "./rich-message-parser";
@@ -241,6 +242,8 @@ export type ChatMessage = {
     // 本轮回复实际输出的状态值（未合并历史）。undefined = 旧数据（渲染时回退到 stateValues）；
     // [] = 本轮明确没输出（内心卡片不显示状态面板）。stateValues 仍存合并快照供状态链读取。
     freshStateValues?: StateValue[];
+    /** User identity this relationship-state snapshot is about. */
+    stateTargetUserIdentityId?: string;
     followUpIndex?: number; // which follow-up round produced this message (1 = first follow-up)
     nativeToolCalls?: NativeToolCallRecord[]; // assistant native function/tool calls for prompt replay
     nativeToolResult?: NativeToolResultRecord; // tool result paired with an assistant native tool call
@@ -1160,6 +1163,17 @@ export function pushChatMessage(msg: Omit<ChatMessage, "id" | "createdAt" | "sta
         status: msg.status || "sent"
     };
 
+    // Relationship state belongs to the real character identity + the current user account.
+    // Persist the target identity now so later binding changes do not relabel new snapshots.
+    if (newMsg.stateValues && newMsg.stateValues.length > 0 && !newMsg.stateTargetUserIdentityId) {
+        const session = _sessionsCache.find(item => item.id === newMsg.sessionId);
+        const ownerCharacterId = newMsg.senderCharacterId
+            || (session && !session.isGroup ? session.contactId : undefined);
+        if (ownerCharacterId) {
+            newMsg.stateTargetUserIdentityId = resolveUserIdentity(ownerCharacterId, "chat")?.id;
+        }
+    }
+
     // 聊天插件织入点：消息落库前同步改写（全部消息路径都会经过这里）
     const pluginResult = runChatPluginTransformSync("message.beforePersist", { message: newMsg });
     if (pluginResult.message && typeof pluginResult.message === "object" && pluginResult.message.id === newMsg.id) {
@@ -1942,6 +1956,7 @@ export function replaceMessageWithParts(
             reasoningText: i === 0 ? original.reasoningText : undefined,
             stateValues: i === 0 ? original.stateValues : undefined,
             freshStateValues: i === 0 ? original.freshStateValues : undefined,
+            stateTargetUserIdentityId: i === 0 ? original.stateTargetUserIdentityId : undefined,
             followUpIndex: original.followUpIndex,
             senderCharacterId: original.senderCharacterId,
             senderName: original.senderName,
@@ -2014,6 +2029,7 @@ export function replaceResponseBatchWithParts(
         reasoningText: index === (options?.metaPartIndex ?? 0) ? options?.reasoningText : undefined,
         stateValues: index === (options?.metaPartIndex ?? 0) ? options?.stateValues : undefined,
         freshStateValues: index === (options?.metaPartIndex ?? 0) ? options?.freshStateValues : undefined,
+        stateTargetUserIdentityId: index === (options?.metaPartIndex ?? 0) ? firstMessage.stateTargetUserIdentityId : undefined,
         followUpIndex: firstMessage.followUpIndex,
         senderCharacterId: firstMessage.senderCharacterId,
         senderName: firstMessage.senderName,
@@ -2134,6 +2150,7 @@ export function replaceGroupResponseRound(
         reasoningText: msg.reasoningText,
         stateValues: msg.stateValues,
         freshStateValues: msg.freshStateValues,
+        stateTargetUserIdentityId: msg.stateTargetUserIdentityId || firstMessage.stateTargetUserIdentityId,
         followUpIndex: firstMessage.followUpIndex,
         senderCharacterId: msg.senderCharacterId,
         senderName: msg.senderName,
@@ -2195,17 +2212,33 @@ function isBeforeStateCutoff(
     return msg.id < before.id;
 }
 
-/** Scan all direct and group chat messages for a character's latest stateValues. */
+/**
+ * Scan direct and group chat messages for the latest relationship state.
+ * Same-person character accounts share one state chain, while each user identity
+ * keeps its own chain until the story explicitly treats those user accounts as one.
+ */
 export function getLatestCharacterStateValues(
     characterId: string,
-    options?: { before?: Pick<ChatMessage, "createdAt" | "id"> },
+    options?: {
+        before?: Pick<ChatMessage, "createdAt" | "id">;
+        userIdentityId?: string;
+    },
 ): StateValue[] {
     if (!characterId) return [];
     const sessionsById = new Map(loadChatSessions().map(session => [session.id, session]));
+    const memberIds = new Set(getCharacterIdentityMembers(characterId).map(member => member.id));
+    const targetUserIdentityId = options?.userIdentityId
+        || resolveUserIdentity(characterId, "chat")?.id;
+
     const candidates = _loadAllMessages()
         .filter(msg => {
             if (!isBeforeStateCutoff(msg, options?.before)) return false;
-            return getStateOwnerCharacterId(msg, sessionsById) === characterId;
+            const ownerCharacterId = getStateOwnerCharacterId(msg, sessionsById);
+            if (!ownerCharacterId || !memberIds.has(ownerCharacterId)) return false;
+            if (!targetUserIdentityId) return true;
+            const snapshotTargetId = msg.stateTargetUserIdentityId
+                || resolveUserIdentity(ownerCharacterId, "chat")?.id;
+            return snapshotTargetId === targetUserIdentityId;
         })
         .sort((a, b) => {
             const timeDiff = getMessageTimeValue(b) - getMessageTimeValue(a);
