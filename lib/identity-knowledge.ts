@@ -1,0 +1,110 @@
+import type { Character } from "./character-types";
+import { loadCharacters } from "./character-storage";
+import { getCharacterIdentityMembers, resolveCharacterIdentityRootId } from "./character-identity";
+import { loadUserIdentities } from "./settings-storage";
+import { getUserIdentityMembers, resolveUserIdentityRootId, type UserIdentityAccount } from "./user-identity-group";
+import { kvGet, kvSet, registerKvMigration } from "./kv-db";
+
+const IDENTITY_KNOWLEDGE_KEY = "ai_phone_identity_knowledge_v1";
+registerKvMigration(IDENTITY_KNOWLEDGE_KEY);
+
+type IdentityKnowledgeState = {
+    characterKnowsUser: string[];
+    userKnowsCharacter: string[];
+};
+
+function loadState(): IdentityKnowledgeState {
+    if (typeof window === "undefined") return { characterKnowsUser: [], userKnowsCharacter: [] };
+    try {
+        const raw = kvGet(IDENTITY_KNOWLEDGE_KEY);
+        if (!raw) return { characterKnowsUser: [], userKnowsCharacter: [] };
+        const parsed = JSON.parse(raw) as Partial<IdentityKnowledgeState>;
+        return {
+            characterKnowsUser: Array.isArray(parsed.characterKnowsUser) ? parsed.characterKnowsUser : [],
+            userKnowsCharacter: Array.isArray(parsed.userKnowsCharacter) ? parsed.userKnowsCharacter : [],
+        };
+    } catch {
+        return { characterKnowsUser: [], userKnowsCharacter: [] };
+    }
+}
+
+function saveState(state: IdentityKnowledgeState): void {
+    if (typeof window === "undefined") return;
+    kvSet(IDENTITY_KNOWLEDGE_KEY, JSON.stringify(state));
+}
+
+function pairKey(characterId: string, userIdentityId: string): string {
+    const characterRoot = resolveCharacterIdentityRootId(characterId);
+    const userRoot = resolveUserIdentityRootId(userIdentityId);
+    return `${characterRoot}::${userRoot}`;
+}
+
+function updateSet(field: keyof IdentityKnowledgeState, key: string, known: boolean): void {
+    const state = loadState();
+    const values = new Set(state[field]);
+    if (known) values.add(key);
+    else values.delete(key);
+    state[field] = Array.from(values);
+    saveState(state);
+}
+
+export function doesCharacterKnowUserAliases(characterId: string, userIdentityId: string): boolean {
+    return loadState().characterKnowsUser.includes(pairKey(characterId, userIdentityId));
+}
+
+export function setCharacterKnowsUserAliases(characterId: string, userIdentityId: string, known: boolean): void {
+    updateSet("characterKnowsUser", pairKey(characterId, userIdentityId), known);
+}
+
+export function doesUserKnowCharacterAliases(userIdentityId: string, characterId: string): boolean {
+    return loadState().userKnowsCharacter.includes(pairKey(characterId, userIdentityId));
+}
+
+export function setUserKnowsCharacterAliases(userIdentityId: string, characterId: string, known: boolean): void {
+    updateSet("userKnowsCharacter", pairKey(characterId, userIdentityId), known);
+}
+
+export function listCharacterAliasGroups(characters: Character[] = loadCharacters()): Character[][] {
+    const grouped = new Map<string, Character[]>();
+    for (const character of characters) {
+        const rootId = resolveCharacterIdentityRootId(character.id, characters);
+        const group = grouped.get(rootId) ?? [];
+        group.push(character);
+        grouped.set(rootId, group);
+    }
+    return Array.from(grouped.values()).filter(group => group.length > 1);
+}
+
+export function formatSecretIdentityContext(characterId: string, userIdentityId?: string): string {
+    if (!userIdentityId) return "";
+    const characters = loadCharacters();
+    const identities = loadUserIdentities() as UserIdentityAccount[];
+    const characterMembers = getCharacterIdentityMembers(characterId, characters);
+    const userMembers = getUserIdentityMembers(userIdentityId, identities);
+    if (characterMembers.length <= 1 && userMembers.length <= 1) return "";
+
+    const currentCharacter = characters.find(character => character.id === characterId);
+    const currentUser = identities.find(identity => identity.id === userIdentityId);
+    const lines = ["【秘密身份知情状态｜必须遵守】"];
+
+    if (userMembers.length > 1) {
+        const aliases = userMembers.map(identity => identity.name).join("、");
+        if (doesCharacterKnowUserAliases(characterId, userIdentityId)) {
+            lines.push(`你已经确认对方的身份「${aliases}」属于同一个人；可以把这些身份下与你发生的经历联系起来，但仍按对方当前使用的身份「${currentUser?.name ?? "当前身份"}」称呼和互动。`);
+        } else {
+            lines.push(`对方当前公开身份是「${currentUser?.name ?? "当前身份"}」。你尚不知道「${aliases}」属于同一个人，必须把这些身份当作彼此独立的人；不得推断、暗示或调用其他身份的私密经历来对待当前身份。`);
+        }
+    }
+
+    if (characterMembers.length > 1) {
+        const aliases = characterMembers.map(character => character.name).join("、");
+        if (doesUserKnowCharacterAliases(userIdentityId, characterId)) {
+            lines.push(`对方已经确认你的身份「${aliases}」属于同一个人；你无需继续假装彼此无关，但当前仍以「${currentCharacter?.name ?? "当前账号"}」的公开身份和口吻行动。`);
+        } else {
+            lines.push(`对方尚不知道你的身份「${aliases}」属于同一个人。你可以在内心使用自己所有账号的经历，但不得向对方泄露只有识破皮下后才能知道的关联，也不得把另一账号的私下关系直接带入当前公开身份。`);
+        }
+    }
+
+    lines.push("知情状态只以这里记录为准；相似语气、巧合或模型自身推测不能自动视为掉皮。");
+    return lines.join("\n");
+}

@@ -4,6 +4,16 @@ import { useState, useEffect, useCallback, useContext } from "react";
 import { Plus, User, Trash2, FileEdit, AlertCircle, Camera, Link, X, Check } from "lucide-react";
 import { SettingsContext } from "../phone-settings-app";
 import { loadUserIdentities, saveUserIdentities } from "@/lib/settings-storage";
+import { loadCharacters } from "@/lib/character-storage";
+import { resolveCharacterIdentityRootId } from "@/lib/character-identity";
+import { getUserIdentityMembers, resolveUserIdentityRootId } from "@/lib/user-identity-group";
+import {
+    doesCharacterKnowUserAliases,
+    doesUserKnowCharacterAliases,
+    listCharacterAliasGroups,
+    setCharacterKnowsUserAliases,
+    setUserKnowsCharacterAliases,
+} from "@/lib/identity-knowledge";
 import { Input } from "@/components/ui/form";
 import { ConfirmDialog } from "@/components/ui/modal";
 
@@ -16,6 +26,7 @@ export type UserIdentity = {
     age: string;
     occupation: string;
     customSettings: string;
+    identityGroupId?: string;
 };
 
 const DEFAULT_IDENTITIES: UserIdentity[] = [
@@ -67,6 +78,7 @@ export function UserIdentitySettings() {
     const [editingId, setEditingId] = useState<string | null>(null);
     const [isNewIdentity, setIsNewIdentity] = useState(false);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+    const [, setKnowledgeVersion] = useState(0);
 
     useEffect(() => {
         const saved = loadUserIdentities();
@@ -218,6 +230,8 @@ export function UserIdentitySettings() {
                             {(() => {
                                 const identity = identities.find(c => c.id === editingId);
                                 if (!identity) return null;
+                                const userGroupMembers = getUserIdentityMembers(identity.id, identities);
+                                const characterGroups = listCharacterAliasGroups(loadCharacters());
                                 return (
                                     <>
                                         {/* Avatar upload + URL */}
@@ -335,6 +349,84 @@ export function UserIdentitySettings() {
                                                 className="ui-textarea"
                                             />
                                         </div>
+
+                                        <div className="rounded-xl border border-[var(--c-panel-border)] bg-[var(--c-panel-bg)] p-3">
+                                            <div className="ts-12 font-bold">同一真人小号</div>
+                                            <select
+                                                value={identity.identityGroupId || ""}
+                                                onChange={(event) => {
+                                                    const selectedId = event.target.value;
+                                                    const rootId = selectedId
+                                                        ? resolveUserIdentityRootId(selectedId, identities)
+                                                        : undefined;
+                                                    updateIdentity(identity.id, {
+                                                        identityGroupId: rootId && rootId !== identity.id ? rootId : undefined,
+                                                    });
+                                                }}
+                                                className="ui-select mt-2 w-full"
+                                            >
+                                                <option value="">独立身份 / 当前身份作为主号</option>
+                                                {identities
+                                                    .filter(candidate => candidate.id !== identity.id)
+                                                    .map(candidate => (
+                                                        <option key={candidate.id} value={candidate.id}>
+                                                            与「{candidate.name}」属于同一个人
+                                                        </option>
+                                                    ))}
+                                            </select>
+                                            <p className="menu-desc mt-2">
+                                                这里只确认皮下是同一个人，不会自动让任何角色识破，也不会自动揭露对方马甲。
+                                            </p>
+                                            {!identity.identityGroupId && userGroupMembers.length > 1 && (
+                                                <p className="menu-desc mt-1 font-medium">
+                                                    当前是主号；已连接：{userGroupMembers.filter(member => member.id !== identity.id).map(member => member.name).join("、")}
+                                                </p>
+                                            )}
+                                        </div>
+
+                                        {userGroupMembers.length > 1 && characterGroups.length > 0 && (
+                                            <div className="rounded-xl border border-[var(--c-panel-border)] bg-[var(--c-panel-bg)] p-3">
+                                                <div className="ts-12 font-bold">掉皮 / 知情关系</div>
+                                                <p className="menu-desc mt-1">
+                                                    默认全部保密。剧情真正掉皮后，再打开对应开关。
+                                                </p>
+                                                <div className="mt-3 flex flex-col gap-3">
+                                                    {characterGroups.map(group => {
+                                                        const characterRoot = resolveCharacterIdentityRootId(group[0].id, group);
+                                                        const characterLabel = group.map(character => character.name).join(" / ");
+                                                        const characterKnows = doesCharacterKnowUserAliases(characterRoot, identity.id);
+                                                        const userKnows = doesUserKnowCharacterAliases(identity.id, characterRoot);
+                                                        return (
+                                                            <div key={characterRoot} className="rounded-lg border border-[var(--c-panel-border)] p-3">
+                                                                <div className="ts-12 font-semibold">{characterLabel}</div>
+                                                                <label className="mt-2 flex items-start gap-2 ts-11 leading-relaxed">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={characterKnows}
+                                                                        onChange={event => {
+                                                                            setCharacterKnowsUserAliases(characterRoot, identity.id, event.target.checked);
+                                                                            setKnowledgeVersion(value => value + 1);
+                                                                        }}
+                                                                    />
+                                                                    <span>对方已识破：他知道「{userGroupMembers.map(member => member.name).join(" / ")}」是同一个人</span>
+                                                                </label>
+                                                                <label className="mt-2 flex items-start gap-2 ts-11 leading-relaxed">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={userKnows}
+                                                                        onChange={event => {
+                                                                            setUserKnowsCharacterAliases(identity.id, characterRoot, event.target.checked);
+                                                                            setKnowledgeVersion(value => value + 1);
+                                                                        }}
+                                                                    />
+                                                                    <span>我已识破：我知道「{characterLabel}」是同一个人</span>
+                                                                </label>
+                                                            </div>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+                                        )}
                                     </>
                                 )
                             })()}

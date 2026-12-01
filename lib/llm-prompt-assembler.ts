@@ -18,6 +18,7 @@ import { buildCharacterTimeContext, buildGroupTimeContext, type CharacterTimeCon
 import { formatShoppingPaymentRequestHistory } from "./shopping-payment-request";
 import { buildGroupAdminBracketText } from "./group-admin";
 import { formatCharacterIdentityContext } from "./character-identity";
+import { formatSecretIdentityContext } from "./identity-knowledge";
 
 export type LLMMessageRole = "system" | "user" | "assistant" | "tool";
 export type LLMToolCallPayload = { id: string; name: string; args: Record<string, unknown>; thoughtSignature?: string };
@@ -410,11 +411,12 @@ function getMarkerContent(
     regexCtx?: RegexContext,
     characterRelations?: string,
     dwellingContext?: string,
+    secretIdentityContext?: string,
 ): string | null {
     switch (identifier) {
         case "charDescription": {
             const identityContext = formatCharacterIdentityContext(character.id);
-            return [`You are ${character.name}.\n${character.persona}`, identityContext]
+            return [`You are ${character.name}.\n${character.persona}`, identityContext, secretIdentityContext]
                 .filter(Boolean)
                 .join("\n\n");
         }
@@ -661,7 +663,8 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         engine.lastCharMessage = history.filter(m => m.role === "assistant").pop()?.content ?? "";
         engine.lastMessage = history.length > 0 ? history[history.length - 1].content : "";
         const identityContext = formatCharacterIdentityContext(character.id);
-        engine.description = [character.persona ?? "", identityContext].filter(Boolean).join("\n\n");
+        const secretIdentityContext = formatSecretIdentityContext(character.id, userIdentity?.id);
+        engine.description = [character.persona ?? "", identityContext, secretIdentityContext].filter(Boolean).join("\n\n");
         engine.personality = character.personality ?? "";
         engine.persona = userIdentity?.bio ?? "";
         engine.stateStr = stateStr;
@@ -775,6 +778,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                     regexes, { macroEngine: engine, activeTags },
                     input.characterRelations,
                     input.dwellingContext,
+                    secretIdentityContext,
                 );
                 if (markerContent) {
                     // Expand macros in marker content ({{char}}/{{user}} in char descriptions etc.)
@@ -1855,7 +1859,9 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
             engine,
             input.memberTimeContexts?.[char.id] ?? buildCharacterTimeContext(char.timeZone),
         );
-        engine.description = char.persona ?? "";
+        const identityContext = formatCharacterIdentityContext(char.id);
+        const secretIdentityContext = formatSecretIdentityContext(char.id, userIdentity?.id);
+        engine.description = [char.persona ?? "", identityContext, secretIdentityContext].filter(Boolean).join("\n\n");
         engine.personality = char.personality ?? "";
         engine.persona = userIdentity?.bio ?? "";
         engine.stateStr = formatStateValuesForPrompt(m.currentStateValues);
@@ -1926,6 +1932,8 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
                     m.longTermMemories,
                     regexes, { macroEngine: engine, activeTags },
                     m.characterRelations,
+                    undefined,
+                    secretIdentityContext,
                 );
                 if (markerContent) {
                     markerContent = engine.expand(markerContent);
