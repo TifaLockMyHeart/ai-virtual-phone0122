@@ -15,6 +15,7 @@ import {
 } from "@/lib/moments-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import { resolveUserIdentity } from "@/lib/settings-storage";
+import { isMomentOwnedByUserIdentity, resolveMomentUserIdentity } from "@/lib/moment-user-identity";
 import { buildTwoLevelMomentThreads } from "@/lib/moments-comment-threading";
 import { getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
 import { splitBilingualText } from "@/lib/bilingual-text";
@@ -96,7 +97,8 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     }, [post.id, post.photoUrl, post.photoGenerationStatus, photoRegenerating]);
 
     const chars = loadCharacters();
-    // 角色帖子下，用户名用该角色绑定的用户人设；用户自己的帖子用默认人设
+    // USER authors are resolved from the identity stored on each post/comment/like.
+    // Legacy rows without an id belong to the first (original/main) USER account.
     const contextCharId = post.authorType === "character" ? post.authorId : undefined;
     const userIdentity = resolveUserIdentity(contextCharId, "chat");
 
@@ -108,29 +110,29 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
         return chars.find(c => c.id === charId)?.avatar ?? null;
     };
 
-    const getAuthorName = (authorType: "user" | "character" | "npc", authorId: string, authorName?: string): string => {
+    const getAuthorName = (authorType: "user" | "character" | "npc", authorId: string, authorName?: string, userIdentityId?: string): string => {
         if (authorType === "npc") return authorName!;
-        return authorType === "user" ? (userIdentity?.name ?? "我") : getCharName(authorId);
+        return authorType === "user" ? (resolveMomentUserIdentity({ userIdentityId })?.name ?? "我") : getCharName(authorId);
     };
 
-    const getAuthorAvatar = (authorType: "user" | "character" | "npc", authorId: string): string | null => {
+    const getAuthorAvatar = (authorType: "user" | "character" | "npc", authorId: string, userIdentityId?: string): string | null => {
         if (authorType === "npc") return null;
-        return authorType === "user" ? (userIdentity?.avatarUrl ?? null) : getCharAvatar(authorId);
+        return authorType === "user" ? (resolveMomentUserIdentity({ userIdentityId })?.avatarUrl ?? null) : getCharAvatar(authorId);
     };
 
-    const authorName = getAuthorName(post.authorType, post.authorId);
-    const authorAvatar = getAuthorAvatar(post.authorType, post.authorId);
+    const authorName = getAuthorName(post.authorType, post.authorId, undefined, post.userIdentityId);
+    const authorAvatar = getAuthorAvatar(post.authorType, post.authorId, post.userIdentityId);
 
     // Time formatting
     const timeAgo = formatTimeAgo(post.createdAt);
 
     // Like handling
-    const isLikedByUser = post.likes.some(l => l.authorType === "user");
+    const isLikedByUser = post.likes.some(l => l.authorType === "user" && isMomentOwnedByUserIdentity(l, userIdentity?.id));
     const momentsConfig = loadMomentsConfig();
     const defaultTranslationExpanded = momentsConfig.collapseBilingualTranslation === true ? false : true;
 
     const handleLike = () => {
-        toggleMomentLike(post.id, "user", "user");
+        toggleMomentLike(post.id, "user", "user", userIdentity?.id);
         onUpdate();
     };
 
@@ -139,7 +141,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     };
 
     const handleReply = (comment: MomentComment) => {
-        const name = getAuthorName(comment.authorType, comment.authorId, comment.authorName);
+        const name = getAuthorName(comment.authorType, comment.authorId, comment.authorName, comment.userIdentityId);
         onOpenReplyComposer?.(post, comment, name);
     };
 
@@ -250,7 +252,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     }, [post.id]);
 
     // Liked names list
-    const likeNames = post.likes.map(l => getAuthorName(l.authorType, l.authorId, l.authorName));
+    const likeNames = post.likes.map(l => getAuthorName(l.authorType, l.authorId, l.authorName, l.userIdentityId));
     const commentThreads = useMemo(() => buildTwoLevelMomentThreads(comments), [comments]);
     const fallbackPhotoDescription = post.photoDescription && !post.photoUrl
         ? post.photoDescription
@@ -615,10 +617,10 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                     {comments.length > 0 && (
                         <div className="feed-comments flex flex-col gap-1 w-full mt-1">
                             {commentThreads.map(({ root, replies }) => {
-                                const rootName = getAuthorName(root.authorType, root.authorId, root.authorName);
-                                const rootAvatar = getAuthorAvatar(root.authorType, root.authorId);
+                                const rootName = getAuthorName(root.authorType, root.authorId, root.authorName, root.userIdentityId);
+                                const rootAvatar = getAuthorAvatar(root.authorType, root.authorId, root.userIdentityId);
                                 const rootReplyName = root.replyToAuthorId
-                                    ? getAuthorName(root.replyToAuthorType || "character", root.replyToAuthorId, root.replyToAuthorName)
+                                    ? getAuthorName(root.replyToAuthorType || "character", root.replyToAuthorId, root.replyToAuthorName, root.replyToUserIdentityId)
                                     : null;
 
                                 return (
@@ -701,10 +703,10 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                         {replies.length > 0 && (
                                             <div className="feed-comment-replies flex flex-col gap-1 w-full mt-1 pl-[40px]">
                                                 {replies.map((reply) => {
-                                                    const replyName = getAuthorName(reply.authorType, reply.authorId, reply.authorName);
-                                                    const replyAvatar = getAuthorAvatar(reply.authorType, reply.authorId);
+                                                    const replyName = getAuthorName(reply.authorType, reply.authorId, reply.authorName, reply.userIdentityId);
+                                                    const replyAvatar = getAuthorAvatar(reply.authorType, reply.authorId, reply.userIdentityId);
                                                     const replyTargetName = reply.replyToAuthorId
-                                                        ? getAuthorName(reply.replyToAuthorType || "character", reply.replyToAuthorId, reply.replyToAuthorName)
+                                                        ? getAuthorName(reply.replyToAuthorType || "character", reply.replyToAuthorId, reply.replyToAuthorName, reply.replyToUserIdentityId)
                                                         : null;
                                                     return (
                                                         <div

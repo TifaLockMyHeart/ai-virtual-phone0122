@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useLayoutEffect, useRef } from "react
 import { getAllPosts, deleteMomentPost, getUnreadMomentsNotifications, saveMomentsLastSeen, addMomentComment } from "@/lib/moments-storage";
 import { loadChatContacts } from "@/lib/chat-storage";
 import { resolveUserIdentity } from "@/lib/settings-storage";
+import { isMomentOwnedByUserIdentity } from "@/lib/moment-user-identity";
 import { saveChatImageToIndexedDB, getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
 import type { MomentComment, MomentPost } from "@/lib/moments-types";
 import { MomentPostCard } from "./moment-post-card";
@@ -11,13 +12,18 @@ import { MomentsCompose } from "./moments-compose";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { PageShell } from "@/components/ui/page-shell";
 import { AlertCircle } from "lucide-react";
-import { kvGet, kvSet, registerKvMigration } from "@/lib/kv-db";
+import { kvGet, kvSet, registerDynamicPrefix, registerKvMigration } from "@/lib/kv-db";
 import { onUserComment, MOMENT_PHOTO_GENERATION_FAILED_EVENT } from "@/lib/moments-engine";
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
 
 const COVER_ASSET_KEY = "moments_cover_asset_id";
+const COVER_ASSET_PREFIX = `${COVER_ASSET_KEY}:`;
+const SIGNATURE_KEY = "moments_signature";
+const SIGNATURE_PREFIX = `${SIGNATURE_KEY}:`;
 registerKvMigration(COVER_ASSET_KEY);
-registerKvMigration("moments_signature");
+registerKvMigration(SIGNATURE_KEY);
+registerDynamicPrefix(COVER_ASSET_PREFIX);
+registerDynamicPrefix(SIGNATURE_PREFIX);
 
 const MOMENTS_INITIAL_POST_COUNT = 10;
 const MOMENTS_LOAD_MORE_COUNT = 10;
@@ -33,6 +39,7 @@ type ActiveMomentComposer = {
         commentId: string;
         authorId: string;
         authorType: "user" | "character" | "npc";
+        userIdentityId?: string;
         name: string;
     };
 };
@@ -51,9 +58,14 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
     const coverInputRef = useRef<HTMLInputElement>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
     const userIdentity = resolveUserIdentity(undefined, "chat");
+    const userIdentityId = userIdentity?.id;
+    const coverAssetKey = userIdentityId ? `${COVER_ASSET_PREFIX}${userIdentityId}` : COVER_ASSET_KEY;
+    const signatureKey = userIdentityId ? `${SIGNATURE_PREFIX}${userIdentityId}` : SIGNATURE_KEY;
     const [signature, setSignature] = useState(() => {
         if (typeof window !== "undefined") {
-            return kvGet("moments_signature") || "make every day count (●ˇ∀ˇ●)";
+            const scoped = kvGet(signatureKey);
+            const legacy = isMomentOwnedByUserIdentity(undefined, userIdentityId) ? kvGet(SIGNATURE_KEY) : null;
+            return scoped || legacy || "make every day count (●ˇ∀ˇ●)";
         }
         return "make every day count (●ˇ∀ˇ●)";
     });
@@ -62,7 +74,7 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
     const handleSignatureSubmit = (val: string) => {
         const trimmed = val.trim() || "make every day count (●ˇ∀ˇ●)";
         setSignature(trimmed);
-        kvSet("moments_signature", trimmed);
+        kvSet(signatureKey, trimmed);
         setEditingSignature(false);
     };
 
@@ -100,9 +112,13 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
 
     const refreshPosts = useCallback(() => {
         const contactIds = new Set(loadChatContacts().map(c => c.characterId));
-        setPosts(getAllPosts().filter(p => p.authorType === "user" || contactIds.has(p.authorId)));
-        setUnreadNotifs(getUnreadMomentsNotifications());
-    }, []);
+        setPosts(getAllPosts().filter(p =>
+            p.authorType === "user"
+                ? isMomentOwnedByUserIdentity(p, userIdentityId)
+                : contactIds.has(p.authorId)
+        ));
+        setUnreadNotifs(getUnreadMomentsNotifications(userIdentityId));
+    }, [userIdentityId]);
 
     const captureScrollAnchor = useCallback((): MomentScrollAnchorSnapshot | null => {
         const el = getScrollElement();
@@ -223,6 +239,7 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
                 commentId: comment.id,
                 authorId: comment.authorId,
                 authorType: comment.authorType,
+                userIdentityId: comment.userIdentityId,
                 name: replyName,
             },
         });
@@ -237,17 +254,19 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
             postId: target.postId,
             authorType: "user",
             authorId: "user",
+            userIdentityId,
             content: text,
             replyToCommentId: target.replyTo?.commentId,
             replyToAuthorId: target.replyTo?.authorId,
             replyToAuthorType: target.replyTo?.authorType,
+            replyToUserIdentityId: target.replyTo?.userIdentityId,
         });
 
         closeComposer();
         refreshPosts();
         window.dispatchEvent(new CustomEvent("moments-updated"));
         onUserComment(target.postId);
-    }, [activeComposer, closeComposer, composerText, refreshPosts]);
+    }, [activeComposer, closeComposer, composerText, refreshPosts, userIdentityId]);
 
     useEffect(() => {
         if (!activeComposer) return;
@@ -300,18 +319,23 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
         window.addEventListener(MOMENT_PHOTO_GENERATION_FAILED_EVENT, photoFailureHandler);
 
         // Load saved cover image
-        const savedId = kvGet(COVER_ASSET_KEY);
+        setCoverUrl(null);
+        const savedId = kvGet(coverAssetKey)
+            || (isMomentOwnedByUserIdentity(undefined, userIdentityId) ? kvGet(COVER_ASSET_KEY) : null);
         if (savedId) {
             getChatImageFromIndexedDB(savedId).then(url => {
                 if (url) setCoverUrl(url);
             });
         }
+        const scopedSignature = kvGet(signatureKey);
+        const legacySignature = isMomentOwnedByUserIdentity(undefined, userIdentityId) ? kvGet(SIGNATURE_KEY) : null;
+        setSignature(scopedSignature || legacySignature || "make every day count (●ˇ∀ˇ●)");
 
         return () => {
             window.removeEventListener("moments-updated", handler);
             window.removeEventListener(MOMENT_PHOTO_GENERATION_FAILED_EVENT, photoFailureHandler);
         };
-    }, [refreshPosts]);
+    }, [coverAssetKey, refreshPosts, signatureKey, userIdentityId]);
 
     // Hide tab bar only when the full compose page is open.
     useEffect(() => {
@@ -359,7 +383,7 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
                 URL.revokeObjectURL(objectUrl);
                 if (!blob) return;
                 saveChatImageToIndexedDB(blob).then(assetId => {
-                    kvSet(COVER_ASSET_KEY, assetId);
+                    kvSet(coverAssetKey, assetId);
                     getChatImageFromIndexedDB(assetId).then(url => {
                         if (url) setCoverUrl(url);
                     });
@@ -589,7 +613,7 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
 
             {/* Notification detail modal */}
             {showNotifModal && (
-                <div className="modal-overlay" onClick={() => { setShowNotifModal(false); saveMomentsLastSeen(); setUnreadNotifs([]); }}>
+                <div className="modal-overlay" onClick={() => { setShowNotifModal(false); saveMomentsLastSeen(userIdentityId); setUnreadNotifs([]); }}>
                     <div className="modal-dialog" onClick={e => e.stopPropagation()} style={{ maxHeight: "60vh", overflow: "auto" }}>
                         <div className="ts-16 font-semibold text-center text-[var(--c-text)] mb-3">新消息</div>
                         {unreadNotifs.length === 0 ? (
@@ -609,7 +633,7 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
                         )}
                         <button
                             className="ui-btn ui-btn-ghost ui-btn-bordered-ghost w-full mt-3"
-                            onClick={() => { setShowNotifModal(false); saveMomentsLastSeen(); setUnreadNotifs([]); }}
+                            onClick={() => { setShowNotifModal(false); saveMomentsLastSeen(userIdentityId); setUnreadNotifs([]); }}
                         >知道了</button>
                     </div>
                 </div>

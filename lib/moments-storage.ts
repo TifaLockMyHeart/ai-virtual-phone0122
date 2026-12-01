@@ -3,7 +3,9 @@
 
 import type { MomentPost, MomentComment, AIMomentSchedule, PendingReaction } from "./moments-types";
 import { loadCharacters } from "./character-storage";
-import { kvGet, kvSet, registerKvMigration } from "./kv-db";
+import { kvGet, kvSet, registerDynamicPrefix, registerKvMigration } from "./kv-db";
+import { getActiveUserIdentityId } from "./settings-storage";
+import { isMomentOwnedByUserIdentity, resolveMomentUserIdentity } from "./moment-user-identity";
 import { DEFAULT_MOMENTS_BILINGUAL_PROMPT } from "./bilingual-prompt-defaults";
 import { canCharacterSeeMomentPost, getVisibleMomentCommentsForCharacter } from "./character-world-storage";
 import {
@@ -208,13 +210,16 @@ export function toggleMomentLike(
     postId: string,
     authorType: "user" | "character",
     authorId: string,
+    userIdentityId?: string,
 ): boolean {
     const posts = loadMomentPosts();
     const post = posts.find(p => p.id === postId);
     if (!post) return false;
 
     const existingIdx = post.likes.findIndex(
-        l => l.authorType === authorType && l.authorId === authorId
+        l => l.authorType === authorType
+            && l.authorId === authorId
+            && (authorType !== "user" || isMomentOwnedByUserIdentity(l, userIdentityId))
     );
 
     if (existingIdx >= 0) {
@@ -225,6 +230,7 @@ export function toggleMomentLike(
         post.likes.push({
             authorType,
             authorId,
+            ...(authorType === "user" ? { userIdentityId } : {}),
             createdAt: new Date().toISOString(),
         });
         dbPutPost(post);
@@ -390,29 +396,40 @@ export function saveMomentsConfig(config: MomentsInteractionConfig): void {
 // ── Moments Notification (unread comments/replies) ──────────
 
 const MOMENTS_LAST_SEEN_KEY = "ai_phone_moments_last_seen_v1";
+const MOMENTS_LAST_SEEN_PREFIX = `${MOMENTS_LAST_SEEN_KEY}:`;
 registerKvMigration(MOMENTS_LAST_SEEN_KEY);
+registerDynamicPrefix(MOMENTS_LAST_SEEN_PREFIX);
 
-export function loadMomentsLastSeen(): number {
+export function loadMomentsLastSeen(userIdentityId: string | undefined = getActiveUserIdentityId()): number {
     if (typeof window === "undefined") return Date.now();
-    return Number(kvGet(MOMENTS_LAST_SEEN_KEY)) || 0;
+    const scopedKey = userIdentityId ? `${MOMENTS_LAST_SEEN_PREFIX}${userIdentityId}` : MOMENTS_LAST_SEEN_KEY;
+    const scoped = Number(kvGet(scopedKey));
+    if (scoped) return scoped;
+    return isMomentOwnedByUserIdentity(undefined, userIdentityId)
+        ? Number(kvGet(MOMENTS_LAST_SEEN_KEY)) || 0
+        : 0;
 }
 
-export function saveMomentsLastSeen(): void {
+export function saveMomentsLastSeen(userIdentityId: string | undefined = getActiveUserIdentityId()): void {
     if (typeof window === "undefined") return;
-    kvSet(MOMENTS_LAST_SEEN_KEY, String(Date.now()));
+    const scopedKey = userIdentityId ? `${MOMENTS_LAST_SEEN_PREFIX}${userIdentityId}` : MOMENTS_LAST_SEEN_KEY;
+    kvSet(scopedKey, String(Date.now()));
 }
 
 /** Get all comments/replies targeting the user that are newer than lastSeen. */
-export function getUnreadMomentsNotifications(): { authorName: string; content: string; type: "comment" | "reply" | "like"; createdAt: string }[] {
-    const lastSeen = loadMomentsLastSeen();
+export function getUnreadMomentsNotifications(userIdentityId: string | undefined = getActiveUserIdentityId()): { authorName: string; content: string; type: "comment" | "reply" | "like"; createdAt: string }[] {
+    const lastSeen = loadMomentsLastSeen(userIdentityId);
     const posts = loadMomentPosts();
-    const userPostIds = new Set(posts.filter(p => p.authorType === "user").map(p => p.id));
+    const userPostIds = new Set(posts
+        .filter(p => p.authorType === "user" && isMomentOwnedByUserIdentity(p, userIdentityId))
+        .map(p => p.id));
     const results: { authorName: string; content: string; type: "comment" | "reply" | "like"; createdAt: string }[] = [];
 
     const chars = loadCharacters();
-    const resolveAuthorName = (c: { authorType: string; authorId: string; authorName?: string }) => {
+    const resolveAuthorName = (c: { authorType: string; authorId: string; authorName?: string; userIdentityId?: string }) => {
         if (c.authorName) return c.authorName;
         if (c.authorType === "character") return chars.find(ch => ch.id === c.authorId)?.name || c.authorId;
+        if (c.authorType === "user") return resolveMomentUserIdentity(c)?.name || "我";
         return c.authorId;
     };
 
@@ -430,7 +447,7 @@ export function getUnreadMomentsNotifications(): { authorName: string; content: 
         // Comments and replies
         const comments = loadMomentComments(post.id);
         for (const c of comments) {
-            if (c.authorType === "user") continue;
+            if (c.authorType === "user" && isMomentOwnedByUserIdentity(c, userIdentityId)) continue;
             const ts = new Date(c.createdAt).getTime();
             if (ts <= lastSeen) continue;
 
@@ -441,7 +458,8 @@ export function getUnreadMomentsNotifications(): { authorName: string; content: 
                 results.push({ authorName: name, content: c.content, type: "comment", createdAt: c.createdAt });
             }
             // Reply to user's comment
-            if (c.replyToAuthorType === "user") {
+            if (c.replyToAuthorType === "user"
+                && isMomentOwnedByUserIdentity({ userIdentityId: c.replyToUserIdentityId }, userIdentityId)) {
                 results.push({ authorName: name, content: c.content, type: "reply", createdAt: c.createdAt });
             }
         }

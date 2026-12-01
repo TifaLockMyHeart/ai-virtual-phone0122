@@ -26,6 +26,7 @@ import {
     updateMomentPost,
 } from "./moments-storage";
 import type { MomentPost, MomentComment, PendingReaction } from "./moments-types";
+import { resolveMomentUserIdentity } from "./moment-user-identity";
 import {
     resolveBinding,
     loadBindingConfig,
@@ -465,7 +466,9 @@ async function generateNPCReactionsViaLLM(
     if (!responseText) return;
 
     const chars = loadCharacters();
-    const userDisplayName = getUserName(character.id);
+    const userDisplayName = post.authorType === "user"
+        ? (resolveMomentUserIdentity(post)?.name ?? getUserName(character.id))
+        : getUserName(character.id);
     const findCharacterByName = (name: string) => {
         const normalized = normalizeIdentityName(name);
         if (!normalized) return undefined;
@@ -543,7 +546,7 @@ async function generateNPCReactionsViaLLM(
         const existingComments = getVisibleMomentCommentsForCharacter(post, character.id, loadMomentComments(post.id));
         for (const ec of existingComments) {
             const ecName = ec.authorType === "user"
-                ? userDisplayName
+                ? (resolveMomentUserIdentity(ec)?.name ?? userDisplayName)
                 : ec.authorType === "npc"
                     ? (ec.authorName || "")
                     : (chars.find(ch => ch.id === ec.authorId)?.name ?? "");
@@ -563,6 +566,7 @@ async function generateNPCReactionsViaLLM(
             replyToAuthorId: string;
             replyToAuthorType: "user" | "character" | "npc";
             replyToAuthorName: string;
+            replyToUserIdentityId?: string;
         } | null => {
             const targetName = replyToName.trim();
             if (!targetName) return null;
@@ -577,6 +581,7 @@ async function generateNPCReactionsViaLLM(
                     replyToAuthorId: "user",
                     replyToAuthorType: "user",
                     replyToAuthorName: targetName,
+                    replyToUserIdentityId: existingComments.find(comment => comment.id === replyToCommentId)?.userIdentityId,
                 };
             }
             const replyChar = findCharacterByName(targetName);
@@ -807,7 +812,7 @@ async function generateAIComment(post: MomentPost, character: Character): Promis
                 .reverse()
                 .find(c => {
                     const cName = c.authorType === "user"
-                        ? userName
+                        ? (resolveMomentUserIdentity(c)?.name ?? userName)
                         : c.authorType === "npc"
                             ? c.authorName!
                             : (chars.find(ch => ch.id === c.authorId)?.name ?? "");
@@ -826,6 +831,7 @@ async function generateAIComment(post: MomentPost, character: Character): Promis
                 replyToAuthorId,
                 replyToAuthorType,
                 replyToAuthorName: replyToName,
+                replyToUserIdentityId: replyToAuthorType === "user" ? latestByTarget?.userIdentityId : undefined,
             });
         } else {
             return false;
@@ -1011,7 +1017,7 @@ async function triggerCharacterReply(
             .reverse()
             .find(c => {
                 const cName = c.authorType === "user"
-                    ? userName
+                    ? (resolveMomentUserIdentity(c)?.name ?? userName)
                     : c.authorType === "npc"
                         ? c.authorName!
                         : (chars.find(ch => ch.id === c.authorId)?.name ?? "");
@@ -1037,6 +1043,7 @@ async function triggerCharacterReply(
             replyToAuthorId,
             replyToAuthorType,
             replyToAuthorName: replyToName,
+            replyToUserIdentityId: replyToAuthorType === "user" ? latestByTarget?.userIdentityId : undefined,
         });
         repliedAny = true;
         if (replyToAuthorType === "user") repliedToUser = true;
@@ -1263,8 +1270,9 @@ function resolveMomentAuthorName(
     userName: string,
     chars: Character[],
     authorName?: string,
+    userIdentityId?: string,
 ): string {
-    if (authorType === "user") return userName;
+    if (authorType === "user") return resolveMomentUserIdentity({ userIdentityId })?.name ?? userName;
     if (authorType === "npc") return authorName || "某人";
     return chars.find(c => c.id === authorId)?.name ?? "某人";
 }
@@ -1274,7 +1282,7 @@ function formatMomentCommentLine(
     userName: string,
     chars: Character[],
 ): string {
-    const authorName = resolveMomentAuthorName(comment.authorType, comment.authorId, userName, chars, comment.authorName);
+    const authorName = resolveMomentAuthorName(comment.authorType, comment.authorId, userName, chars, comment.authorName, comment.userIdentityId);
     if (!comment.replyToAuthorId) {
         return `${authorName}：${comment.content}`;
     }
@@ -1285,6 +1293,7 @@ function formatMomentCommentLine(
             userName,
             chars,
             comment.replyToAuthorName,
+            comment.replyToUserIdentityId,
         )
         : (comment.replyToAuthorName || "某人");
     return `${authorName} 回复 ${replyTargetName}：${comment.content}`;
@@ -1301,7 +1310,7 @@ function buildMomentUiSnapshot(
     const userName = getUserName(characterId);
     const chars = loadCharacters();
     const authorName = post.authorType === "user"
-        ? userName
+        ? (resolveMomentUserIdentity(post)?.name ?? userName)
         : (chars.find(c => c.id === post.authorId)?.name ?? "某人");
     const allComments = loadMomentComments(post.id);
     const comments = characterId
@@ -1328,7 +1337,7 @@ function buildMomentUiSnapshot(
         : post.likes;
     if (likes.length > 0) {
         const likeNames = likes.map((like) =>
-            resolveMomentAuthorName(like.authorType, like.authorId, userName, chars, like.authorName)
+            resolveMomentAuthorName(like.authorType, like.authorId, userName, chars, like.authorName, like.userIdentityId)
         );
         parts.push(`点赞：${likeNames.join("，")}`);
     }

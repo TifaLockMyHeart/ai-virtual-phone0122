@@ -5,6 +5,7 @@ export type MomentPost = {
     id: string;                     // "moment_timestamp_random"
     authorType: "user" | "character";
     authorId: string;               // characterId or "user"
+    userIdentityId?: string;        // concrete USER account; missing legacy rows belong to the first account
     content: string;
     photoUrl?: string;              // user-uploaded base64 image
     photoDescription?: string;      // AI-generated photo description (for placeholder rendering)
@@ -23,6 +24,7 @@ export type MomentPost = {
 export type MomentLike = {
     authorType: "user" | "character" | "npc";
     authorId: string;
+    userIdentityId?: string;
     authorName?: string;            // display name for NPC (no characterId)
     createdAt: string;
 };
@@ -32,12 +34,14 @@ export type MomentComment = {
     postId: string;
     authorType: "user" | "character" | "npc";
     authorId: string;
+    userIdentityId?: string;
     authorName?: string;            // display name for NPC (no characterId)
     content: string;
     replyToCommentId?: string;
     replyToAuthorId?: string;       // stored for display convenience ("回复 XXX")
     replyToAuthorType?: "user" | "character" | "npc";
     replyToAuthorName?: string;     // display name of the replied-to author (for NPC)
+    replyToUserIdentityId?: string; // concrete USER account when replying to a USER author
     createdAt: string;
 };
 
