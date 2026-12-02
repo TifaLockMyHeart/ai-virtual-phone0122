@@ -10,6 +10,7 @@ import {
 import { resolveUserIdentity } from "./settings-storage";
 import { loadCharacters } from "./character-storage";
 import { getCharacterIdentityMembers } from "./character-identity";
+import { resolveLegacyUserIdentityId } from "./user-identity-group";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import { emitChatPluginEvent, runChatPluginTransformSync } from "./chat-plugin-hooks";
 import { parseAIResponse } from "./rich-message-parser";
@@ -576,14 +577,24 @@ const ACCOUNT_KEY_SEPARATOR = "\u0000";
 export function resolveChatUserIdentityId(characterId?: string, appId = "chat"): string {
     return resolveUserIdentity(characterId, appId)?.id || "default_user";
 }
+function resolveStoredChatUserIdentityId(
+    storedUserIdentityId: string | undefined,
+    characterId?: string,
+    appId = "chat",
+): string {
+    return storedUserIdentityId
+        || resolveLegacyUserIdentityId()
+        || resolveChatUserIdentityId(characterId, appId);
+}
 function chatAccountKey(characterId: string, userIdentityId: string): string {
     return `${userIdentityId}${ACCOUNT_KEY_SEPARATOR}${characterId}`;
 }
 export function isChatSessionActiveForCurrentBinding(session: ChatSession): boolean {
     if (session.isGroup) {
-        return !session.userIdentityId || session.userIdentityId === resolveChatUserIdentityId(undefined, "group_chat");
+        return resolveStoredChatUserIdentityId(session.userIdentityId, undefined, "group_chat")
+            === resolveChatUserIdentityId(undefined, "group_chat");
     }
-    return (session.userIdentityId || resolveChatUserIdentityId(session.contactId))
+    return resolveStoredChatUserIdentityId(session.userIdentityId, session.contactId)
         === resolveChatUserIdentityId(session.contactId);
 }
 
@@ -611,7 +622,7 @@ function normalizeChatContacts(contacts: ChatContact[]): NormalizedList<ChatCont
             changed = true;
             continue;
         }
-        const userIdentityId = contact.userIdentityId || resolveChatUserIdentityId(characterId);
+        const userIdentityId = resolveStoredChatUserIdentityId(contact.userIdentityId, characterId);
         const item = characterId === contact.characterId && userIdentityId === contact.userIdentityId
             ? contact : { ...contact, characterId, userIdentityId };
         const accountKey = chatAccountKey(characterId, userIdentityId);
@@ -662,7 +673,8 @@ function normalizeChatSessions(sessions: ChatSession[]): NormalizedSessionList {
             changed = true;
             continue;
         }
-        const userIdentityId = session.userIdentityId || resolveChatUserIdentityId(
+        const userIdentityId = resolveStoredChatUserIdentityId(
+            session.userIdentityId,
             session.isGroup ? undefined : contactId,
             session.isGroup ? "group_chat" : "chat",
         );
@@ -695,7 +707,7 @@ function normalizeChatSessions(sessions: ChatSession[]): NormalizedSessionList {
 
         const accountKey = chatAccountKey(
             session.contactId,
-            session.userIdentityId || resolveChatUserIdentityId(session.contactId),
+            resolveStoredChatUserIdentityId(session.userIdentityId, session.contactId),
         );
         const existingIndex = privateIndexByAccountAndContact.get(accountKey);
         if (existingIndex === undefined) {
@@ -736,7 +748,7 @@ function loadRemovedContactIds(): Set<string> {
         const migrated = ids.map(id => {
             if (id.includes(ACCOUNT_KEY_SEPARATOR)) return id;
             changed = true;
-            return chatAccountKey(id, resolveChatUserIdentityId(id));
+            return chatAccountKey(id, resolveStoredChatUserIdentityId(undefined, id));
         });
         const result = new Set<string>(migrated);
         if (changed) saveRemovedContactIds(result);
@@ -775,7 +787,7 @@ function restoreContactsForPrivateSessions(contacts: ChatContact[], sessions: Ch
         && characterIds.has(session.contactId)
         && !removedByUser.has(chatAccountKey(
             session.contactId,
-            session.userIdentityId || resolveChatUserIdentityId(session.contactId),
+            resolveStoredChatUserIdentityId(session.userIdentityId, session.contactId),
         ))
         && Boolean(getLastVisibleSessionMessage(session.id))
     );
@@ -788,13 +800,13 @@ function restoreContactsForPrivateSessions(contacts: ChatContact[], sessions: Ch
 
     const contactIds = new Set(contacts.map(contact => chatAccountKey(
         contact.characterId,
-        contact.userIdentityId || resolveChatUserIdentityId(contact.characterId),
+        resolveStoredChatUserIdentityId(contact.userIdentityId, contact.characterId),
     )));
     const restored: ChatContact[] = [...contacts];
     let changed = false;
 
     for (const session of privateSessionsWithMessages) {
-        const userIdentityId = session.userIdentityId || resolveChatUserIdentityId(session.contactId);
+        const userIdentityId = resolveStoredChatUserIdentityId(session.userIdentityId, session.contactId);
         const accountKey = chatAccountKey(session.contactId, userIdentityId);
         if (contactIds.has(accountKey)) continue;
         const safeId = `${userIdentityId}_${session.contactId}`.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 80) || Date.now().toString(36);
@@ -1052,7 +1064,7 @@ function loadAllChatContacts(): ChatContact[] {
 /** Contacts visible under the currently bound USER account. */
 export function loadChatContacts(): ChatContact[] {
     return loadAllChatContacts().filter(contact =>
-        (contact.userIdentityId || resolveChatUserIdentityId(contact.characterId))
+        resolveStoredChatUserIdentityId(contact.userIdentityId, contact.characterId)
             === resolveChatUserIdentityId(contact.characterId)
     );
 }
@@ -1125,7 +1137,7 @@ export function saveChatSessions(sessions: ChatSession[]) {
 export function findChatSessionForCharacter(characterId: string, userIdentityId = resolveChatUserIdentityId(characterId)): ChatSession | null {
     return loadChatSessions().find(session =>
         !session.isGroup && session.contactId === characterId
-        && (session.userIdentityId || resolveChatUserIdentityId(characterId)) === userIdentityId
+        && resolveStoredChatUserIdentityId(session.userIdentityId, characterId) === userIdentityId
     ) || null;
 }
 
@@ -1133,7 +1145,7 @@ export function createOrGetSession(contactId: string, userIdentityId = resolveCh
     const sessions = loadChatSessions();
     const existing = sessions.find(s =>
         !s.isGroup && s.contactId === contactId
-        && (s.userIdentityId || resolveChatUserIdentityId(contactId)) === userIdentityId
+        && resolveStoredChatUserIdentityId(s.userIdentityId, contactId) === userIdentityId
     );
     if (existing) return existing;
 

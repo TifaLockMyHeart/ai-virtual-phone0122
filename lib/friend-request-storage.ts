@@ -1,6 +1,7 @@
 import { loadCharacters } from "./character-storage";
 import { loadChatContacts, resolveChatUserIdentityId } from "./chat-storage";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
+import { resolveLegacyUserIdentityId } from "./user-identity-group";
 // Friend requests are partitioned by USER identity + character account.
 
 export type FriendRequest = {
@@ -29,7 +30,10 @@ function loadAllFriendRequests(): FriendRequest[] {
         const requests = (parsed as FriendRequest[]).map(request => {
             if (request.userIdentityId) return request;
             changed = true;
-            return { ...request, userIdentityId: resolveChatUserIdentityId(request.characterId) };
+            return {
+                ...request,
+                userIdentityId: resolveLegacyUserIdentityId() || resolveChatUserIdentityId(request.characterId),
+            };
         });
         if (changed) saveFriendRequests(requests);
         return requests;
