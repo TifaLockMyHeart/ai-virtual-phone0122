@@ -106,7 +106,7 @@ function toChatHistoryMessage(session: BlackMarketSceneSession, message: BlackMa
   };
 }
 
-function buildSceneDirective(template: BlackMarketTheaterTemplate, characterName: string, userName: string): string {
+function buildSceneDirective(template: BlackMarketTheaterTemplate, characterName: string, userName: string, session?: BlackMarketSceneSession): string {
   const aiInstruction = expandBlackMarketMacros(template.aiInstruction, characterName, userName);
   const outputContract = expandBlackMarketMacros(template.outputContract, characterName, userName);
   return [
@@ -114,6 +114,8 @@ function buildSceneDirective(template: BlackMarketTheaterTemplate, characterName
     "【剧情指令】",
     aiInstruction,
     outputContract ? `\n【输出契约】\n${outputContract}` : "",
+    session?.dreamMode === "private_directed" ? "\n【私人梦境边界】这是角色独自做的梦。用户输入只是导演梦境，不代表现实中的用户参与、知情或记得梦中事件。" : "",
+    session?.dreamMode === "private_autonomous" ? "\n【自主梦境边界】这是角色独自生成并经历的梦。现实中的用户没有参与、并不知道梦的内容；由角色潜意识自主推进。" : "",
     "</scene_directive>",
   ].filter(Boolean).join("\n");
 }
@@ -155,14 +157,14 @@ async function buildScenePromptMessages(session: BlackMarketSceneSession, templa
 
   messages.push({
     role: "system",
-    content: buildSceneDirective(template, session.characterName, userName),
+    content: buildSceneDirective(template, session.characterName, userName, session),
     _debugMeta: { marker: "blackMarketSceneDirective", depth: 0, order: Number.MAX_SAFE_INTEGER },
   });
 
   return { messages, configs };
 }
 
-export async function generateBlackMarketSceneReply(sessionId: string, userText: string): Promise<BlackMarketSceneGenerationResult> {
+export async function generateBlackMarketSceneReply(sessionId: string, userText: string, options?: { autonomous?: boolean }): Promise<BlackMarketSceneGenerationResult> {
   const current = getBlackMarketSceneSession(sessionId);
   if (!current) throw new ChatEngineError("小剧场会话不存在。");
   if (current.status !== "active") throw new ChatEngineError("小剧场已经结束。");
@@ -170,9 +172,12 @@ export async function generateBlackMarketSceneReply(sessionId: string, userText:
   if (!owned) throw new ChatEngineError("暗柜中没有找到这份夜间档案。");
 
   let withUser = current;
+  const effectiveUserText = options?.autonomous
+    ? "[梦境自行流动：由角色的潜意识、当前情绪和现实关系自主生成下一段梦，不要等待导演输入；现实用户并未参与。]"
+    : userText;
   const lastMessage = current.messages[current.messages.length - 1];
-  if (!(lastMessage?.role === "user" && lastMessage.content === userText)) {
-    const appended = appendBlackMarketSceneMessage(sessionId, "user", userText);
+  if (!(lastMessage?.role === "user" && lastMessage.content === effectiveUserText)) {
+    const appended = appendBlackMarketSceneMessage(sessionId, "user", effectiveUserText);
     if (!appended) throw new ChatEngineError("无法写入玩家行动。");
     withUser = appended;
   }
@@ -226,6 +231,12 @@ export async function summarizeAndRecordBlackMarketScene(sessionId: string): Pro
     `小剧场标题：${owned.templateSnapshot.title}`,
     `角色：${session.characterName}`,
     `用户：${session.userName}`,
+    session.dreamMode && session.dreamMode !== "shared"
+      ? "知识边界：这是角色私人的梦。现实用户没有参与，也不知道梦的内容；总结必须写明是梦中感受而非现实事实。"
+      : "",
+    session.dreamMode && session.dreamMode !== "shared"
+      ? "梦境余波数值规则：梦境首次单独造成的好感度变化绝对值不超过4，占有欲与焦虑值变化绝对值不超过6；实际变化必须按梦境强度、角色人设和当前主线匹配，轻微梦境可以为0，禁止把上限当固定增量。"
+      : "",
     "",
     "剧情记录：",
     formatSceneTranscript(session),
@@ -249,6 +260,8 @@ export async function summarizeAndRecordBlackMarketScene(sessionId: string): Pro
     userName: finalSession.userName,
     theaterTitle: finalSession.title,
     summary,
+    userIdentityId: finalSession.userIdentityId,
+    dreamMode: finalSession.dreamMode,
     timestamp,
   });
 

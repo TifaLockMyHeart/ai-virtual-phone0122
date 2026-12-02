@@ -64,7 +64,7 @@ import { useAccount } from "@/lib/account-context";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
 import { resolveUserIdentity } from "@/lib/settings-storage";
-import type { BlackMarketOwnedTheater, BlackMarketRenderRule, BlackMarketSceneSession, BlackMarketState, BlackMarketTheaterProjectionEntry, BlackMarketTheaterTemplate } from "@/lib/black-market-types";
+import type { BlackMarketDreamMode, BlackMarketOwnedTheater, BlackMarketRenderRule, BlackMarketSceneSession, BlackMarketState, BlackMarketTheaterProjectionEntry, BlackMarketTheaterTemplate } from "@/lib/black-market-types";
 import { IFRAME_ERROR_CAPTURE_SCRIPT } from "@/lib/qa-iframe-error-bridge";
 
 type BlackMarketAppProps = {
@@ -932,6 +932,7 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
   const [previewNonce, setPreviewNonce] = useState(0);
   const [launchOwnedId, setLaunchOwnedId] = useState<string | null>(null);
   const [launchCharacterId, setLaunchCharacterId] = useState("");
+  const [launchDreamMode, setLaunchDreamMode] = useState<BlackMarketDreamMode>("shared");
   const [activeScene, setActiveScene] = useState<BlackMarketSceneSession | null>(null);
   const [externalCanvasAllowed, setExternalCanvasAllowed] = useState(false);
   const [externalCanvasRequest, setExternalCanvasRequest] = useState<BlackMarketExternalCanvasRequest>(null);
@@ -999,6 +1000,7 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
     return loadBlackMarketSceneSessions().find(session =>
       session.localTheaterId === launchOwnedTheater.localId
       && session.characterId === launchCharacterId
+      && session.userIdentityId === (resolveUserIdentity(launchCharacterId, "shopping")?.id || resolveUserIdentity(launchCharacterId, "chat")?.id || "default_user")
       && session.status === "active"
     ) ?? null;
   }, [launchCharacterId, launchOwnedTheater, state]);
@@ -1200,10 +1202,13 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
 
   function openSceneLauncher(item: BlackMarketOwnedTheater): void {
     const existing = loadBlackMarketSceneSessions().find(session =>
-      session.localTheaterId === item.localId && session.status === "active"
+      session.localTheaterId === item.localId
+      && session.status === "active"
+      && session.userIdentityId === (resolveUserIdentity(session.characterId, "shopping")?.id || resolveUserIdentity(session.characterId, "chat")?.id || "default_user")
     );
     setLaunchOwnedId(item.localId);
     setLaunchCharacterId(existing?.characterId || characters[0]?.id || "");
+    setLaunchDreamMode(existing?.dreamMode || "shared");
     setExternalCanvasAllowed(false);
     setExternalCanvasRequest(null);
     setActiveScene(null);
@@ -1308,6 +1313,8 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
       characterId: launchCharacter.id,
       characterName: launchCharacter.name,
       userName: resolveSceneUserName(launchCharacter),
+      userIdentityId: resolveUserIdentity(launchCharacter.id, "shopping")?.id || resolveUserIdentity(launchCharacter.id, "chat")?.id || "default_user",
+      dreamMode: launchOwnedTheater.remoteTemplateId === "builtin_ophira_tape" ? launchDreamMode : undefined,
     });
     setState(result.state);
     if (!result.ok || !result.session) {
@@ -1400,6 +1407,19 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
     await requestSceneReply(submittedSessionId, content);
   }
 
+  async function handleAutonomousDreamAdvance(): Promise<void> {
+    if (!activeScene || activeScene.status !== "active" || activeScene.dreamMode !== "private_autonomous" || sceneBusy) return;
+    setSceneBusy("reply");
+    try {
+      const result = await generateBlackMarketSceneReply(activeScene.id, "", { autonomous: true });
+      setActiveScene(result.session);
+    } catch (err) {
+      showNotice("error", err instanceof Error ? err.message : "梦境生成失败");
+    } finally {
+      setSceneBusy(null);
+    }
+  }
+
   async function retrySceneFromAssistantMessage(message: BlackMarketSceneSession["messages"][number]): Promise<void> {
     if (!activeScene || activeScene.status !== "active" || message.role !== "assistant" || sceneBusy) return;
     const targetIndex = activeScene.messages.findIndex(item => item.id === message.id);
@@ -1448,6 +1468,8 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
       characterId: previous.characterId,
       characterName: previous.characterName,
       userName: previous.userName,
+      userIdentityId: previous.userIdentityId,
+      dreamMode: previous.dreamMode,
     });
     setState(result.state || discarded.state);
     setSceneInput("");
@@ -2719,6 +2741,16 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
                   <button type="button" onClick={closeSceneLayer}>关闭</button>
                 </div>
                 <p className="cp-black-market-modal-copy">选择一个角色进入独立小剧场。剧情过程不会写入普通聊天，结束后可选择总结进短期记忆。</p>
+                {launchOwnedTheater.remoteTemplateId === "builtin_ophira_tape" ? (
+                  <label className="cp-black-market-modal-copy">
+                    梦境模式：
+                    <select value={launchDreamMode} onChange={event => setLaunchDreamMode(event.target.value as BlackMarketDreamMode)}>
+                      <option value="shared">共享投影（原模式）</option>
+                      <option value="private_directed">私人梦境（我导演，现实中的我不知情）</option>
+                      <option value="private_autonomous">自主梦境（角色自己做梦）</option>
+                    </select>
+                  </label>
+                ) : null}
                 <div className="cp-black-market-character-grid">
                   {characters.length === 0 ? (
                     <div className="cp-black-market-empty">暂无可用角色。</div>
@@ -2873,7 +2905,13 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
                     </div>
                   ) : null}
                 </div>
-                {activeScene.status === "active" ? (
+                {activeScene.status === "active" && activeScene.dreamMode === "private_autonomous" ? (
+                  <div className="cp-black-market-scene-input-wrap">
+                    <button type="button" className="is-primary" disabled={sceneBusy !== null} onClick={() => void handleAutonomousDreamAdvance()}>
+                      {sceneBusy === "reply" ? "梦境流动中" : activeScene.messages.length ? "继续梦境" : "让TA开始做梦"}
+                    </button>
+                  </div>
+                ) : activeScene.status === "active" ? (
                   <div className="cp-black-market-scene-input-wrap">
                     {editingSceneMessageId ? (
                       <div className="cp-black-market-scene-editing">

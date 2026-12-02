@@ -28,9 +28,10 @@ import { requestNotificationPermission } from "@/lib/browser-notification";
 import { disableOfflinePush, enableOfflinePush, getOfflinePushState, isShellEnvironment, loadPushQuietHours, savePushQuietHours, sendTestOfflinePush, type OfflinePushState } from "@/lib/push-client";
 import { isPersonalPushCloudActive, setPersonalPushCloudScheduled } from "@/lib/personal-push-cloud";
 import { loadPushCloudScheduled, savePushCloudScheduled } from "@/lib/cloud-deploy-status";
-import { armIdleReconnectBailout, armTimedWakeBailout, cancelBailoutKey, cancelBailoutPrefix } from "@/lib/push-bailout-client";
+import { armTimedWakeBailout, cancelBailoutKey, cancelBailoutPrefix } from "@/lib/push-bailout-client";
 import { loadTimedWakeSchedules, makeTimedWakeId, removeTimedWakeSchedule, saveTimedWakeSchedule, type TimedWakeSchedule } from "@/lib/timed-wake-storage";
 import { IDLE_RECONNECT_MAX_CONSECUTIVE, loadIdleReconnectRules, removeIdleReconnectRule, upsertIdleReconnectRule, type IdleReconnectRule } from "@/lib/idle-reconnect-storage";
+import { loadOnlineProactiveRules, removeOnlineProactiveRule, upsertOnlineProactiveRule, type OnlineProactiveRule } from "@/lib/online-proactive-storage";
 import { addChatContact, createOrGetSession } from "@/lib/chat-storage";
 import { kvGet, kvSet, kvRemove } from "@/lib/kv-db";
 import { formatWalletAmount, getWalletBalance, loadWalletState, WALLET_UPDATED_EVENT } from "@/lib/wallet-storage";
@@ -1201,7 +1202,8 @@ function OfflinePushSettingsPage({ onBack }: { onBack: () => void }) {
     const [quietEnd, setQuietEnd] = useState(storedQuiet ? `${storedQuiet[3].padStart(2, "0")}:${storedQuiet[4]}` : "08:00");
     const [timedSchedules, setTimedSchedules] = useState<TimedWakeSchedule[]>([]);
     const [idleRules, setIdleRules] = useState<IdleReconnectRule[]>([]);
-    const [tmMode, setTmMode] = useState<"idle" | "once">("idle");
+    const [onlineRules, setOnlineRules] = useState<OnlineProactiveRule[]>([]);
+    const [tmMode, setTmMode] = useState<"online" | "idle" | "once">("online");
     const [tmCharId, setTmCharId] = useState("");
     const [tmValue, setTmValue] = useState("60");
     const [tmUnit, setTmUnit] = useState<"minute" | "hour" | "day">("minute");
@@ -1211,8 +1213,10 @@ function OfflinePushSettingsPage({ onBack }: { onBack: () => void }) {
     const [tmBusy, setTmBusy] = useState(false);
 
     const refreshTimedSchedules = () => {
+        const activeUserIdentityId = resolveUserIdentity()?.id;
         setTimedSchedules(loadTimedWakeSchedules().slice().sort((a, b) => a.fireAt - b.fireAt));
-        setIdleRules(loadIdleReconnectRules().slice().sort((a, b) => a.createdAt - b.createdAt));
+        setIdleRules(loadIdleReconnectRules().filter(rule => !activeUserIdentityId || rule.userIdentityId === activeUserIdentityId).sort((a, b) => a.createdAt - b.createdAt));
+        setOnlineRules(loadOnlineProactiveRules().filter(rule => !activeUserIdentityId || rule.userIdentityId === activeUserIdentityId).sort((a, b) => a.createdAt - b.createdAt));
     };
 
     useEffect(() => {
@@ -1275,29 +1279,50 @@ function OfflinePushSettingsPage({ onBack }: { onBack: () => void }) {
         if (totalMinutes > 72 * 60) { setTmHint("最长 72 小时。"); return; }
         addChatContact(tmCharId);
         const session = createOrGetSession(tmCharId);
+        const userIdentityId = session.userIdentityId || resolveUserIdentity()?.id || "default_user";
         const rule: IdleReconnectRule = {
             id: `idle_${tmCharId}_${Date.now().toString(36)}`,
             characterId: tmCharId,
             sessionId: session.id,
+            userIdentityId,
             intervalMinutes: totalMinutes,
             intent: "",
             consecutiveCount: 0,
             createdAt: Date.now(),
         };
         upsertIdleReconnectRule(rule);
-        setTmBusy(true);
-        setTmHint("已保存本地规则，正在预约离线推送...");
-        const armResult = await armIdleReconnectBailout(rule);
-        setTmBusy(false);
-        setTmHint(armResult.ok
-            ? `已创建：超过 ${amount}${UNIT_LABEL[tmIdleUnit]}没消息时，TA 会主动来找你；服务端离线推送已预约。`
-            : `已创建本地规则，但离线推送未预约成功：${armResult.reason}`);
+        setTmHint(`已创建：主线聊完超过 ${amount}${UNIT_LABEL[tmIdleUnit]}后，TA 可在 Float 前台重新开话题。`);
+        refreshTimedSchedules();
+    };
+
+    const handleCreateOnlineRule = () => {
+        if (!tmCharId) { setTmHint("请选择角色。"); return; }
+        const amount = Number(tmIdleValue);
+        if (!Number.isFinite(amount) || amount <= 0) { setTmHint("请填写有效的等待时长。"); return; }
+        const totalMinutes = Math.max(1, Math.round(amount * UNIT_MS[tmIdleUnit] / 60000));
+        addChatContact(tmCharId);
+        const session = createOrGetSession(tmCharId);
+        const userIdentityId = session.userIdentityId || resolveUserIdentity()?.id || "default_user";
+        upsertOnlineProactiveRule({
+            id: `online_${userIdentityId}_${tmCharId}`,
+            userIdentityId,
+            characterId: tmCharId,
+            sessionId: session.id,
+            intervalMinutes: totalMinutes,
+            attemptCount: 0,
+            createdAt: Date.now(),
+        });
+        setTmHint(`已创建：本轮打开 Float 后每等 ${amount}${UNIT_LABEL[tmIdleUnit]}仍没找 TA，TA 可主动一次，最多判断 3 次。`);
         refreshTimedSchedules();
     };
 
     const handleDeleteIdleRule = (rule: IdleReconnectRule) => {
         removeIdleReconnectRule(rule.id);
         void cancelBailoutPrefix(`idle:${rule.id}:`);
+        refreshTimedSchedules();
+    };
+    const handleDeleteOnlineRule = (rule: OnlineProactiveRule) => {
+        removeOnlineProactiveRule(rule.id);
         refreshTimedSchedules();
     };
 
@@ -1472,8 +1497,9 @@ function OfflinePushSettingsPage({ onBack }: { onBack: () => void }) {
                             <select
                                 className="text-right border-none outline-none ts-13 text-[var(--c-text)] bg-transparent"
                                 value={tmMode}
-                                onChange={e => setTmMode(e.target.value as "idle" | "once")}
+                                onChange={e => setTmMode(e.target.value as "online" | "idle" | "once")}
                             >
+                                <option value="online">上线后没找TA（最多三次）</option>
                                 <option value="idle">长时间没消息时（可重复）</option>
                                 <option value="once">固定时间后（一次）</option>
                             </select>
@@ -1526,7 +1552,7 @@ function OfflinePushSettingsPage({ onBack }: { onBack: () => void }) {
                         <div className="menu-item">
                             <ProfileSettingsIcon icon={Clock} color={BINDING_ACCENTS.voice} />
                             <div className="menu-label-group">
-                                <span className="menu-label">沉默超过</span>
+                                <span className="menu-label">{tmMode === "online" ? "上线后等待" : "冷场超过"}</span>
                             </div>
                             <div className="menu-right flex items-center gap-1 ts-13">
                                 <input
@@ -1549,21 +1575,33 @@ function OfflinePushSettingsPage({ onBack }: { onBack: () => void }) {
                         </div>
                     )}
                     <div className="menu-item" style={{ alignItems: "stretch", flexDirection: "column", gap: 8 }}>
-                        <button className="ui-btn ui-btn-soft-action w-full" onClick={tmMode === "idle" ? handleCreateIdleRule : handleCreateTimedMsg} disabled={tmBusy}>
+                        <button className="ui-btn ui-btn-soft-action w-full" onClick={tmMode === "online" ? handleCreateOnlineRule : tmMode === "idle" ? handleCreateIdleRule : handleCreateTimedMsg} disabled={tmBusy}>
                             {tmBusy ? "创建中..." : "创建"}
                         </button>
                     </div>
                 </div>
                 <p className="menu-group-desc mx-2">
-                    {tmHint || (tmMode === "idle"
+                    {tmHint || (tmMode === "online"
+                        ? "只累计 Float 前台时间；刷新或半小时内重开会续接本轮。角色可按人设选择沉默，最多判断 3 次。"
+                        : tmMode === "idle"
                         ? `你长时间不发消息时 TA 会主动来找你；不回复最多连发 ${IDLE_RECONNECT_MAX_CONSECUTIVE} 次，回复后重新开始计。每个角色一条规则。`
                         : "每个角色同时仅保留一条，新建会替换旧的。关掉后台由服务端接管生成并推送（需开启离线推送）。")}
                 </p>
 
-                {(timedSchedules.length > 0 || idleRules.length > 0) && (
+                {(timedSchedules.length > 0 || idleRules.length > 0 || onlineRules.length > 0) && (
                     <>
                         <p className="menu-group-desc mx-2">已排期</p>
                         <div className="menu-group">
+                            {onlineRules.map(rule => {
+                                const charName = loadCharacters().find(c => c.id === rule.characterId)?.name ?? "未知角色";
+                                return <div key={rule.id} className="menu-item">
+                                    <div className="menu-label-group" style={{ minWidth: 0, flex: 1 }}>
+                                        <span className="menu-label">{charName} · 上线等待 {rule.intervalMinutes} 分钟</span>
+                                        <span className="menu-desc">本轮判断 {rule.attemptCount || 0}/3；仅当前 USER 身份生效</span>
+                                    </div>
+                                    <button className="ui-btn ui-btn-outline py-1 px-3 ts-12" style={{ whiteSpace: "nowrap", color: "var(--c-danger)" }} onClick={() => handleDeleteOnlineRule(rule)}>删除</button>
+                                </div>;
+                            })}
                             {idleRules.map(rule => {
                                 const charName = loadCharacters().find(c => c.id === rule.characterId)?.name ?? "未知角色";
                                 const hours = Math.floor(rule.intervalMinutes / 60);

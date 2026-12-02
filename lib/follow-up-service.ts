@@ -8,6 +8,7 @@
 import {
     loadChatSessions,
     loadChatMessages,
+    loadChatContacts,
     pushChatMessage,
     loadAllFollowUpSchedules,
     saveFollowUpSchedule,
@@ -19,7 +20,7 @@ import {
 } from "./chat-storage";
 import type { ChatMessage, StateValue } from "./chat-storage";
 import { generateChatCompletion, flattenCompletionResult } from "./chat-engine";
-import { armFollowUpBailout, armIdleReconnectBailout, cancelBailoutKey, cancelBailoutPrefix, cancelFollowUpBailout, startBailoutHeartbeat } from "./push-bailout-client";
+import { armFollowUpBailout, cancelBailoutKey, cancelBailoutPrefix, cancelFollowUpBailout, startBailoutHeartbeat } from "./push-bailout-client";
 import { isWithinPushQuietHours } from "./push-client";
 import {
     IDLE_RECONNECT_MAX_CONSECUTIVE,
@@ -27,9 +28,10 @@ import {
     markIdleReconnectFired,
     resetIdleReconnectForSession,
     suppressIdleReconnectUntil,
+    waitForUserBeforeIdleReconnect,
     type IdleReconnectRule,
 } from "./idle-reconnect-storage";
-import { loadFollowUpConfig } from "./settings-storage";
+import { loadFollowUpConfig, resolveUserIdentity } from "./settings-storage";
 import { parseAIResponse } from "./rich-message-parser";
 import type { ParsedMessagePart } from "./rich-message-parser";
 import { getStatusRegionConfig, isCustomStatusRegionActive } from "./chat-status-region";
@@ -56,6 +58,17 @@ import {
     saveMenstrualPeriodCareTrigger,
     type MenstrualPeriodCareEvent,
 } from "./menstrual-storage";
+import {
+    ONLINE_PROACTIVE_MAX_ATTEMPTS,
+    completeOnlineProactiveForSession,
+    isOnlineCampaignPendingForSession,
+    loadOnlineProactiveRules,
+    markOnlineProactiveAttempt,
+    pauseOnlinePresence,
+    syncOnlineRuleToCycle,
+    touchOnlinePresence,
+    type OnlineProactiveRule,
+} from "./online-proactive-storage";
 
 // ── Constants ──────────────────────────────────────────────
 const MAX_FOLLOW_UPS = 10;
@@ -115,6 +128,16 @@ let scheduledOutboxGraceUntil = 0;
 let scheduledOutboxVisibilityHandler: (() => void) | null = null;
 let scheduledOutboxFocusHandler: (() => void) | null = null;
 let scheduledOutboxPageShowHandler: (() => void) | null = null;
+let onlinePresenceVisibilityHandler: (() => void) | null = null;
+
+// Serialize proactive requests so several characters becoming due together do
+// not all hit the model (or the user) at the same instant.
+let proactiveQueue: Promise<void> = Promise.resolve();
+function enqueueProactive(task: () => Promise<void>): void {
+    proactiveQueue = proactiveQueue.then(async () => { await task(); await delay(1200); }, async () => { await task(); await delay(1200); }).catch(error => {
+        console.error("[ProactiveQueue] task failed:", error);
+    });
+}
 
 function extendScheduledOutboxGrace(): void {
     scheduledOutboxGraceUntil = Math.max(scheduledOutboxGraceUntil, Date.now() + SCHEDULED_OUTBOX_GRACE_MS);
@@ -128,6 +151,11 @@ export function startFollowUpService() {
     extendScheduledOutboxGrace();
     stopInterval = bgSetInterval(pollSchedules, POLL_INTERVAL_MS);
     if (typeof window !== "undefined") {
+        // 冷场重连现在严格只在 Float 前台运行；撤销旧版本遗留的服务端预约，
+        // 固定时间主动消息的预约不受影响。
+        for (const rule of loadIdleReconnectRules()) {
+            void cancelBailoutPrefix(`idle:${rule.id}:`);
+        }
         periodCareUpdateHandler = () => {
             lastPeriodCarePollAt = 0;
             pollMenstrualPeriodCare(Date.now());
@@ -141,6 +169,15 @@ export function startFollowUpService() {
         document.addEventListener("visibilitychange", scheduledOutboxVisibilityHandler);
         window.addEventListener("focus", scheduledOutboxFocusHandler);
         window.addEventListener("pageshow", scheduledOutboxPageShowHandler);
+        onlinePresenceVisibilityHandler = () => {
+            const userIdentityId = resolveUserIdentity()?.id;
+            if (!userIdentityId) return;
+            if (document.hidden) pauseOnlinePresence(userIdentityId);
+            else touchOnlinePresence(userIdentityId);
+        };
+        document.addEventListener("visibilitychange", onlinePresenceVisibilityHandler);
+        const activeUserIdentityId = resolveUserIdentity()?.id;
+        if (activeUserIdentityId && !document.hidden) touchOnlinePresence(activeUserIdentityId);
     }
 }
 
@@ -162,6 +199,10 @@ export function stopFollowUpService() {
         if (scheduledOutboxPageShowHandler) {
             window.removeEventListener("pageshow", scheduledOutboxPageShowHandler);
             scheduledOutboxPageShowHandler = null;
+        }
+        if (onlinePresenceVisibilityHandler) {
+            document.removeEventListener("visibilitychange", onlinePresenceVisibilityHandler);
+            onlinePresenceVisibilityHandler = null;
         }
     }
 }
@@ -250,12 +291,43 @@ export async function requestBackgroundChatReply(sessionId: string): Promise<{ o
 export function cancelFollowUp(sessionId: string) {
     clearFollowUpSchedule(sessionId);
     cancelFollowUpBailout(sessionId);
-    // 用户发了消息：冷场重连计数清零，按新周期重挂服务端预约
-    const idleRule = resetIdleReconnectForSession(sessionId);
-    if (idleRule) void armIdleReconnectBailout({ ...idleRule, consecutiveCount: 0 });
+    // USER发消息：结束这个账号本轮“上线后没找TA”，并重置冷场计数。
+    const session = loadChatSessions().find(item => item.id === sessionId);
+    completeOnlineProactiveForSession(sessionId, session?.userIdentityId);
+    resetIdleReconnectForSession(sessionId);
     // If an API call is already in-flight, mark it for cancellation
     if (firingSet.has(sessionId)) {
         cancelledWhileFiring.add(sessionId);
+    }
+    if (backgroundGeneratingSessions.has(sessionId)) cancelledBackgroundSessions.add(sessionId);
+}
+
+/** One-shot, user-forced proactive message. It never returns a silent result. */
+export async function requestManualProactiveReply(sessionId: string): Promise<{ ok: boolean; skipped?: string }> {
+    if (backgroundGeneratingSessions.has(sessionId)) return { ok: false, skipped: "already_running" };
+    const session = loadChatSessions().find(item => item.id === sessionId);
+    if (!session || session.isGroup) return { ok: false, skipped: "missing_session" };
+    completeOnlineProactiveForSession(session.id, session.userIdentityId);
+    waitForUserBeforeIdleReconnect(session.id);
+    clearFollowUpSchedule(session.id);
+    cancelFollowUpBailout(session.id);
+    const latestMessages = loadChatMessages(session.id);
+    backgroundGeneratingSessions.add(session.id);
+    window.dispatchEvent(new CustomEvent("followup-started", { detail: { sessionId: session.id } }));
+    try {
+        const rounds = await generateBackgroundCompletionRounds(session, latestMessages, {
+            appTags: ["chat", "text", "manual_proactive"],
+            timedWakeElapsedMinutes: elapsedSinceLastUserMinutes(session.id),
+        });
+        if (isBackgroundGenerationCancelled(session.id)) return { ok: false, skipped: "cancelled" };
+        const { hasVisible } = await saveBackgroundCompletionRounds(rounds, session.id, 0, undefined, latestMessages, {
+            proactiveKind: "manual_now",
+        });
+        window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: session.id } }));
+        return hasVisible ? { ok: true } : { ok: false, skipped: "silent" };
+    } finally {
+        backgroundGeneratingSessions.delete(session.id);
+        cancelledBackgroundSessions.delete(session.id);
     }
 }
 
@@ -318,7 +390,7 @@ async function saveBackgroundCompletionRounds(
     currentCount: number,
     followUpIndex: number | undefined,
     contextMessages: ChatMessage[],
-    options?: { senderCharacterId?: string; senderName?: string; silent?: boolean },
+    options?: { senderCharacterId?: string; senderName?: string; silent?: boolean; proactiveKind?: ChatMessage["proactiveKind"] },
 ): Promise<{ hasVisible: boolean; newCount: number; stateValues: StateValue[] }> {
     let hasVisible = false;
     let newCount = currentCount;
@@ -366,9 +438,99 @@ function pollSchedules() {
         }
         pollTimedWakeSchedules(now);
         pollMenstrualPeriodCare(now);
+        pollOnlineProactive(now);
         pollIdleReconnect(now);
     } catch (e) {
         console.error("[FollowUp] pollSchedules error:", e);
+    }
+}
+
+// ── 上线后没找TA：只累计 Float 前台停留时间，每轮最多三次判断 ──
+
+const onlineProactiveFiringSet = new Set<string>();
+
+function pollOnlineProactive(now: number) {
+    if (typeof document !== "undefined" && document.hidden) return;
+    const activeUserIdentityId = resolveUserIdentity()?.id;
+    if (!activeUserIdentityId) return;
+    const presence = touchOnlinePresence(activeUserIdentityId, now);
+    const sessions = new Map(loadChatSessions().map(session => [session.id, session]));
+    const contacts = new Set(loadChatContacts().map(contact => contact.characterId));
+
+    for (const rawRule of loadOnlineProactiveRules()) {
+        if (rawRule.userIdentityId !== activeUserIdentityId) continue;
+        if (onlineProactiveFiringSet.has(rawRule.id) || firingSet.has(rawRule.sessionId)) continue;
+        if (loadAllFollowUpSchedules().some(sched => sched.sessionId === rawRule.sessionId)) continue;
+        const session = sessions.get(rawRule.sessionId);
+        if (!session || session.isGroup || session.contactId !== rawRule.characterId) continue;
+        if (!contacts.has(rawRule.characterId)) continue;
+        if (session.userIdentityId && session.userIdentityId !== activeUserIdentityId) continue;
+
+        const rule = syncOnlineRuleToCycle(rawRule.id, presence);
+        if (!rule || rule.completedCycleId === presence.cycleId) continue;
+        if ((rule.attemptCount || 0) >= ONLINE_PROACTIVE_MAX_ATTEMPTS) continue;
+        const baseline = rule.lastAttemptActiveMs ?? rule.baselineActiveMs ?? presence.activeElapsedMs;
+        if (presence.activeElapsedMs - baseline < Math.max(1, rule.intervalMinutes) * 60_000) continue;
+        if (isWithinPushQuietHours(now)) continue;
+
+        onlineProactiveFiringSet.add(rule.id);
+        enqueueProactive(async () => {
+            try {
+                await fireOnlineProactive(rule, presence.activeElapsedMs);
+            } finally {
+                onlineProactiveFiringSet.delete(rule.id);
+            }
+        });
+    }
+}
+
+function elapsedSinceLastUserMinutes(sessionId: string): number {
+    const lastUser = [...loadChatMessages(sessionId)].reverse().find(message =>
+        message.role === "user" && !message.nonCanonTheater
+    );
+    const at = lastUser ? Date.parse(lastUser.createdAt) : Date.now();
+    return Math.max(1, Math.round((Date.now() - at) / 60_000));
+}
+
+async function fireOnlineProactive(rule: OnlineProactiveRule, dueActiveElapsedMs: number): Promise<void> {
+    const activeUserIdentityId = resolveUserIdentity()?.id;
+    if (!activeUserIdentityId || activeUserIdentityId !== rule.userIdentityId) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    const session = loadChatSessions().find(item => item.id === rule.sessionId);
+    if (!session || session.isGroup || session.contactId !== rule.characterId) return;
+    const presence = touchOnlinePresence(activeUserIdentityId);
+    if (rule.cycleId !== presence.cycleId || rule.completedCycleId === presence.cycleId) return;
+
+    const latestMessages = loadChatMessages(session.id);
+    backgroundGeneratingSessions.add(session.id);
+    window.dispatchEvent(new CustomEvent("followup-started", { detail: { sessionId: session.id } }));
+    try {
+        const rounds = await generateBackgroundCompletionRounds(session, latestMessages, {
+            appTags: ["chat", "text", "online_presence_wake"],
+            timedWakeElapsedMinutes: elapsedSinceLastUserMinutes(session.id),
+        });
+        if (isBackgroundGenerationCancelled(session.id)) return;
+        const latestPresence = touchOnlinePresence(activeUserIdentityId);
+        const latestRule = loadOnlineProactiveRules().find(item => item.id === rule.id);
+        if (!latestRule || latestRule.cycleId !== latestPresence.cycleId || latestRule.completedCycleId === latestPresence.cycleId) return;
+        const { hasVisible } = await saveBackgroundCompletionRounds(
+            rounds,
+            session.id,
+            0,
+            undefined,
+            latestMessages,
+            { proactiveKind: "online_presence" },
+        );
+        const refreshedPresence = touchOnlinePresence(activeUserIdentityId);
+        // 静默也是一次人格判断，照样消耗本轮机会。
+        markOnlineProactiveAttempt(rule.id, {
+            ...refreshedPresence,
+            activeElapsedMs: Math.max(refreshedPresence.activeElapsedMs, dueActiveElapsedMs),
+        });
+        window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: session.id } }));
+    } finally {
+        backgroundGeneratingSessions.delete(session.id);
+        cancelledBackgroundSessions.delete(session.id);
     }
 }
 
@@ -541,24 +703,38 @@ const IDLE_RECONNECT_POLL_INTERVAL_MS = 60_000;
 function pollIdleReconnect(now: number) {
     if (now - lastIdleReconnectPollAt < IDLE_RECONNECT_POLL_INTERVAL_MS) return;
     lastIdleReconnectPollAt = now;
+    if (typeof document !== "undefined" && document.hidden) return;
+    const activeUserIdentityId = resolveUserIdentity()?.id;
+    if (!activeUserIdentityId) return;
 
     for (const rule of loadIdleReconnectRules()) {
+        if (rule.userIdentityId !== activeUserIdentityId) continue;
         if (idleReconnectFiringSet.has(rule.id)) continue;
         if (firingSet.has(rule.sessionId)) continue;
+        if (rule.waitingForUserAfterProactive) continue;
+        if (isOnlineCampaignPendingForSession(rule.sessionId, rule.userIdentityId)) continue;
         // 追问链正在管这个会话时不叠加打扰
         if (loadAllFollowUpSchedules().some(sched => sched.sessionId === rule.sessionId)) continue;
 
         const messages = loadChatMessages(rule.sessionId);
-        const lastUser = [...messages].reverse().find(m => m.role === "user");
+        const lastUser = [...messages].reverse().find(m => m.role === "user" && !m.nonCanonTheater);
         if (!lastUser) continue;
         const lastUserAt = new Date(lastUser.createdAt).getTime();
+        const lastNormalAssistant = [...messages].reverse().find(message =>
+            message.role === "assistant"
+            && !message.nonCanonTheater
+            && !message.proactiveKind
+            && new Date(message.createdAt).getTime() > lastUserAt
+        );
+        if (!lastNormalAssistant) continue;
+        const conversationEndedAt = new Date(lastNormalAssistant.createdAt).getTime();
 
-        const effectiveConsecutive = rule.lastFiredAt && rule.lastFiredAt > lastUserAt ? rule.consecutiveCount : 0;
+        const effectiveConsecutive = rule.lastFiredAt && rule.lastFiredAt > conversationEndedAt ? rule.consecutiveCount : 0;
         if (effectiveConsecutive >= IDLE_RECONNECT_MAX_CONSECUTIVE) continue;
 
         const intervalMs = Math.max(1, rule.intervalMinutes) * 60_000;
         const nextDueAt = Math.max(
-            lastUserAt + intervalMs,
+            conversationEndedAt + intervalMs,
             rule.lastFiredAt ? rule.lastFiredAt + intervalMs : 0,
             rule.suppressedUntil ?? 0,
         );
@@ -566,22 +742,30 @@ function pollIdleReconnect(now: number) {
         if (now < scheduledOutboxGraceUntil) continue;
         if (isWithinPushQuietHours(now)) continue; // 安静时段本地也不打扰，出时段后自然触发
 
-        console.log(`[IdleReconnect] Firing for session=${rule.sessionId}, idle=${Math.round((now - lastUserAt) / 60000)}min`);
-        void fireIdleReconnect(rule, lastUserAt);
+        console.log(`[IdleReconnect] Firing for session=${rule.sessionId}, idle=${Math.round((now - conversationEndedAt) / 60000)}min`);
+        idleReconnectFiringSet.add(rule.id);
+        enqueueProactive(async () => {
+            try {
+                await fireIdleReconnect(rule, conversationEndedAt);
+            } finally {
+                idleReconnectFiringSet.delete(rule.id);
+            }
+        });
     }
 }
 
-async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number) {
-    idleReconnectFiringSet.add(rule.id);
+async function fireIdleReconnect(rule: IdleReconnectRule, conversationEndedAt: number) {
     try {
+        if (typeof document !== "undefined" && document.hidden) return;
+        if (resolveUserIdentity()?.id !== rule.userIdentityId) return;
         const session = loadChatSessions().find(s => s.id === rule.sessionId);
-        if (!session || session.isGroup || session.contactId !== rule.characterId) return;
+        if (!session || session.isGroup || session.contactId !== rule.characterId || session.userIdentityId !== rule.userIdentityId) return;
 
         // 本地接手当前这次生成，先撤销服务端同规则排队任务；生成成功后才记连发次数。
         void cancelBailoutPrefix(`idle:${rule.id}:`);
 
         const latestMessages = loadChatMessages(session.id);
-        const elapsedMinutes = Math.max(1, Math.round((Date.now() - lastUserAt) / 60000));
+        const elapsedMinutes = Math.max(1, Math.round((Date.now() - conversationEndedAt) / 60000));
 
         backgroundGeneratingSessions.add(session.id);
         window.dispatchEvent(new CustomEvent("followup-started", { detail: { sessionId: session.id } }));
@@ -597,8 +781,7 @@ async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number) {
 
         if (isBackgroundGenerationCancelled(session.id)) {
             const intervalMs = Math.max(1, rule.intervalMinutes) * 60_000;
-            const suppressed = suppressIdleReconnectUntil(rule.id, Date.now() + intervalMs);
-            if (suppressed) void armIdleReconnectBailout(suppressed);
+            suppressIdleReconnectUntil(rule.id, Date.now() + intervalMs);
             window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: session.id } }));
             return;
         }
@@ -609,21 +792,16 @@ async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number) {
             0,
             undefined,
             latestMessages,
+            { proactiveKind: "idle_reconnect" },
         );
         markIdleReconnectFired(rule.id, Date.now());
-        if (hasVisible) scheduleFollowUp(session.id, 0, stateValues);
         window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: session.id } }));
-
-        // 下一发（连发上限内）重新挂到服务端
-        const refreshed = loadIdleReconnectRules().find(item => item.id === rule.id);
-        if (refreshed) void armIdleReconnectBailout(refreshed);
     } catch (error: unknown) {
         console.error("[IdleReconnect] Error:", error);
         window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: rule.sessionId } }));
     } finally {
         backgroundGeneratingSessions.delete(rule.sessionId);
         cancelledBackgroundSessions.delete(rule.sessionId);
-        idleReconnectFiringSet.delete(rule.id);
     }
 }
 
@@ -668,6 +846,7 @@ async function fireTimedWake(sched: TimedWakeSchedule) {
             0,
             undefined,
             latestMessages,
+            { proactiveKind: "timed_wake" },
         );
         console.log(`[TimedWake] Result: hasVisible=${hasVisible}`);
 
@@ -891,6 +1070,7 @@ export async function parseAndSaveResponse(
          *  tool_call（标记原文，组装器原样进上下文、气泡隐藏）+ tool_notice
          *  （可见灰条），与小手机内直接调用快捷动作的显示一致 */
         shortcutMarker?: { text: string; insertAt: number; name: string };
+        proactiveKind?: ChatMessage["proactiveKind"];
     },
 ): Promise<{ hasVisible: boolean; newCount: number; stateValues: StateValue[] }> {
     const responseBatchId = options?.responseBatchId || createResponseBatchId();
@@ -899,7 +1079,9 @@ export async function parseAndSaveResponse(
     void contextMessages;
     const sessions = loadChatSessions();
     const sess = sessions.find(s => s.id === sessionId);
-    const previousState = sess && !sess.isGroup ? getLatestCharacterStateValues(sess.contactId) : [];
+    const previousState = sess && !sess.isGroup
+        ? getLatestCharacterStateValues(sess.contactId, { userIdentityId: sess.userIdentityId })
+        : [];
 
     const { parts, stateValues, freshStateValues, statusPanel, innerMonologue } = parseAIResponse(rawText, previousState);
 
@@ -988,6 +1170,8 @@ export async function parseAndSaveResponse(
                 reasoningText,
                 stateValues: stateValues.length > 0 ? stateValues : undefined,
                 freshStateValues,
+                proactiveKind: options?.proactiveKind,
+                stateTargetUserIdentityId: sess?.userIdentityId,
                 ...(followUpIndex ? { followUpIndex } : {}),
             });
         }
@@ -1044,6 +1228,8 @@ export async function parseAndSaveResponse(
             responseBatchId,
             senderCharacterId: options?.senderCharacterId,
             senderName: options?.senderName,
+            proactiveKind: options?.proactiveKind,
+            stateTargetUserIdentityId: sess?.userIdentityId,
         }));
         savedMessages.push(pushChatMessage({
             sessionId,

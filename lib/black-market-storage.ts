@@ -11,6 +11,7 @@ import type {
   BlackMarketSceneSession,
   BlackMarketState,
   BlackMarketTheaterProjectionEntry,
+  BlackMarketDreamMode,
   BlackMarketTheaterRarity,
   BlackMarketTheaterSource,
   BlackMarketTheaterStatus,
@@ -19,6 +20,7 @@ import type {
   BlackMarketTransactionType,
   BlackMarketWalletState,
 } from "./black-market-types";
+import { resolveUserIdentity } from "./settings-storage";
 
 const BLACK_MARKET_STATE_KEY = "ai_phone_black_market_state_v1";
 const BLACK_MARKET_USER_ID_KEY = "ai_phone_black_market_user_id_v1";
@@ -209,6 +211,8 @@ function normalizeSceneSession(value: unknown): BlackMarketSceneSession | null {
     characterId,
     characterName,
     userName,
+    userIdentityId: cleanText(record.userIdentityId, 160) || resolveUserIdentity(characterId, "black_market_theater")?.id || "default_user",
+    dreamMode: record.dreamMode === "private_directed" || record.dreamMode === "private_autonomous" ? record.dreamMode : record.dreamMode === "shared" ? "shared" : undefined,
     startedAt: cleanText(record.startedAt, 80) || new Date().toISOString(),
     updatedAt: cleanText(record.updatedAt, 80) || new Date().toISOString(),
     endedAt: cleanText(record.endedAt, 80) || undefined,
@@ -434,6 +438,8 @@ export function startBlackMarketSceneSession(input: {
   characterId: string;
   characterName: string;
   userName: string;
+  userIdentityId: string;
+  dreamMode?: BlackMarketDreamMode;
 }): { ok: boolean; state: BlackMarketState; session?: BlackMarketSceneSession; error?: string } {
   const state = loadBlackMarketState();
   const owned = state.ownedTheaters.find(item => item.localId === input.localTheaterId);
@@ -448,6 +454,8 @@ export function startBlackMarketSceneSession(input: {
     characterId: input.characterId,
     characterName: input.characterName,
     userName: input.userName || "用户",
+    userIdentityId: input.userIdentityId || resolveUserIdentity(input.characterId, "black_market_theater")?.id || "default_user",
+    dreamMode: input.dreamMode,
     startedAt: now,
     updatedAt: now,
     status: "active",
@@ -586,8 +594,8 @@ export function discardBlackMarketSceneSession(sessionId: string): { state: Blac
   return { state: next, session };
 }
 
-function projectionStorageKey(characterId: string): string {
-  return `${BLACK_MARKET_THEATER_EVENT_PREFIX}${characterId}`;
+function projectionStorageKey(characterId: string, userIdentityId: string): string {
+  return `${BLACK_MARKET_THEATER_EVENT_PREFIX}${characterId}__${userIdentityId}`;
 }
 
 function normalizeProjectionEntry(value: unknown): BlackMarketTheaterProjectionEntry | null {
@@ -600,7 +608,11 @@ function normalizeProjectionEntry(value: unknown): BlackMarketTheaterProjectionE
   const content = cleanText(record.content, 3000);
   const theaterTitle = cleanText(record.theaterTitle, 80);
   if (!id || !sessionId || !characterId || !timestamp || !content) return null;
-  return { id, sessionId, characterId, timestamp, content, theaterTitle };
+  return {
+    id, sessionId, characterId, timestamp, content, theaterTitle,
+    userIdentityId: cleanText(record.userIdentityId, 160) || "default_user",
+    dreamMode: record.dreamMode === "private_directed" || record.dreamMode === "private_autonomous" ? record.dreamMode : record.dreamMode === "shared" ? "shared" : undefined,
+  };
 }
 
 function loadProjectionEventsByKey(key: string): BlackMarketTheaterProjectionEntry[] {
@@ -631,6 +643,8 @@ export function recordBlackMarketTheaterProjectionEvent(input: {
   userName: string;
   theaterTitle: string;
   summary: string;
+  userIdentityId: string;
+  dreamMode?: BlackMarketDreamMode;
   timestamp?: string;
 }): BlackMarketTheaterProjectionEntry | null {
   const summary = cleanText(input.summary, 2400);
@@ -644,11 +658,15 @@ export function recordBlackMarketTheaterProjectionEvent(input: {
     id: `black_market_theater_${input.sessionId}`,
     sessionId: input.sessionId,
     characterId: input.characterId,
+    userIdentityId: input.userIdentityId,
+    dreamMode: input.dreamMode,
     timestamp,
     theaterTitle,
-    content: `[小剧场 ${time}] ${characterName}和${userName}经历了一段《${theaterTitle}》相关事件：${summary}`,
+    content: input.dreamMode && input.dreamMode !== "shared"
+      ? `[私人梦境 ${time}] ${characterName}独自做了一个《${theaterTitle}》相关的梦：${summary}。这是梦中体验与内在余波，不是现实事实；现实中的${userName}没有参与，也不知道梦的内容。[梦境余波约束：因本梦单独造成的首次状态变化，好感度绝对值≤4，占有欲与焦虑值绝对值≤6；实际幅度必须匹配梦境强度、人设和主线，轻微梦境可为0。仅首次体现一次，不得因同一梦重复累计。]`
+      : `[小剧场 ${time}] ${characterName}和${userName}经历了一段《${theaterTitle}》相关事件：${summary}`,
   };
-  const key = projectionStorageKey(input.characterId);
+  const key = projectionStorageKey(input.characterId, input.userIdentityId);
   const current = loadProjectionEventsByKey(key);
   saveProjectionEventsByKey(key, [entry, ...current.filter(item => item.id !== entry.id)]);
   return entry;
@@ -656,9 +674,10 @@ export function recordBlackMarketTheaterProjectionEvent(input: {
 
 export function loadBlackMarketTheaterProjectionEntries(
   characterId: string,
-  options?: { afterTimestamp?: string },
+  options?: { afterTimestamp?: string; userIdentityId?: string },
 ): BlackMarketTheaterProjectionEntry[] {
-  const entries = loadProjectionEventsByKey(projectionStorageKey(characterId));
+  const userIdentityId = options?.userIdentityId || resolveUserIdentity(characterId, "chat")?.id || "default_user";
+  const entries = loadProjectionEventsByKey(projectionStorageKey(characterId, userIdentityId));
   if (!options?.afterTimestamp) return entries;
   return entries.filter(entry => entry.timestamp > options.afterTimestamp!);
 }

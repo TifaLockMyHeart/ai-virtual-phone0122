@@ -245,6 +245,12 @@ export type ChatMessage = {
      * the main continuity history, relationship-state chain, or memory timeline.
      */
     nonCanonTheater?: boolean;
+    /**
+     * Messages created by a proactive mechanism rather than a normal reply.
+     * Kept as persisted metadata so cold-reconnect anchoring never mistakes a
+     * proactive message for the end of a real conversation round.
+     */
+    proactiveKind?: "online_presence" | "idle_reconnect" | "manual_now" | "timed_wake" | "anxiety_follow_up";
     statusPanel?: string; // AI display-only status content from [状态栏] tags
     statusRegionMode?: "custom"; // 该消息生成时会话处于自定义状态栏模式（缺省=原生渲染）
     innerMonologue?: string; // AI inner monologue content from [内心] tags

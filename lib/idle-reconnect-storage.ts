@@ -1,8 +1,9 @@
-// 冷场重连：用户超过 X 时间没有发消息时，角色主动发一次消息。
-// 计时锚定"用户最后一条消息"；角色的重连消息不重置计时，用连发计数控制；
-// 用户回复后计数清零，周期重新开始。每个角色一条规则。
+// 冷场重连：一轮真实对话结束后，用户超过 X 时间没有继续回复时，
+// 角色可以重新开话题。规则按 USER账号 + CHAR账号 隔离；主动消息本身
+// 不会成为下一轮冷场锚点。
 
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
+import { loadChatSessions, resolveChatUserIdentityId } from "./chat-storage";
 
 export const IDLE_RECONNECT_RULES_KEY = "ai_phone_idle_reconnect_rules_v1";
 registerKvMigration(IDLE_RECONNECT_RULES_KEY);
@@ -14,6 +15,8 @@ export type IdleReconnectRule = {
     id: string;
     characterId: string;
     sessionId: string;
+    /** USER account that owns this rule. */
+    userIdentityId: string;
     /** 沉默阈值（分钟），1 分钟 ~ 72 小时 */
     intervalMinutes: number;
     /** 用户附加意图（可空） */
@@ -24,6 +27,8 @@ export type IdleReconnectRule = {
     lastFiredAt?: number;
     /** 当前这次主动生成被用户停止后，短时间内不再重试 */
     suppressedUntil?: number;
+    /** A proactive message was sent; cold reconnect waits for a real user reply. */
+    waitingForUserAfterProactive?: boolean;
     createdAt: number;
 };
 
@@ -44,7 +49,14 @@ export function loadIdleReconnectRules(): IdleReconnectRule[] {
     try {
         const raw = kvGet(IDLE_RECONNECT_RULES_KEY);
         const parsed = raw ? JSON.parse(raw) : [];
-        return Array.isArray(parsed) ? parsed.filter(isRule) : [];
+        if (!Array.isArray(parsed)) return [];
+        const sessions = new Map(loadChatSessions().map(session => [session.id, session]));
+        return parsed.filter(isRule).map(rule => ({
+            ...rule,
+            userIdentityId: typeof rule.userIdentityId === "string" && rule.userIdentityId
+                ? rule.userIdentityId
+                : sessions.get(rule.sessionId)?.userIdentityId || resolveChatUserIdentityId(rule.characterId),
+        }));
     } catch {
         return [];
     }
@@ -55,9 +67,11 @@ function saveRules(rules: IdleReconnectRule[]): void {
     kvSet(IDLE_RECONNECT_RULES_KEY, JSON.stringify(rules.slice(0, 100)));
 }
 
-/** 每角色一条：同角色再建即替换。 */
+/** 每个 USER账号 + CHAR账号 一条：同组合再建即替换。 */
 export function upsertIdleReconnectRule(rule: IdleReconnectRule): void {
-    const rest = loadIdleReconnectRules().filter(item => item.characterId !== rule.characterId);
+    const rest = loadIdleReconnectRules().filter(item => !(
+        item.characterId === rule.characterId && item.userIdentityId === rule.userIdentityId
+    ));
     saveRules([...rest, rule]);
 }
 
@@ -96,6 +110,16 @@ export function resetIdleReconnectForSession(sessionId: string): IdleReconnectRu
         rule.consecutiveCount = 0;
     }
     rule.suppressedUntil = undefined;
+    rule.waitingForUserAfterProactive = false;
     saveRules(rules);
     return rule;
+}
+
+/** A proactive message must not recursively start/continue cold reconnect. */
+export function waitForUserBeforeIdleReconnect(sessionId: string): void {
+    const rules = loadIdleReconnectRules();
+    const rule = rules.find(item => item.sessionId === sessionId);
+    if (!rule) return;
+    rule.waitingForUserAfterProactive = true;
+    saveRules(rules);
 }

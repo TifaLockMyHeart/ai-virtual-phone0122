@@ -69,6 +69,7 @@ export type BlackMarketSceneMessage = {
 };
 
 export type BlackMarketSceneSessionStatus = "active" | "ended";
+export type BlackMarketDreamMode = "shared" | "private_directed" | "private_autonomous";
 
 export type BlackMarketSceneSession = {
   id: string;
@@ -78,6 +79,8 @@ export type BlackMarketSceneSession = {
   characterId: string;
   characterName: string;
   userName: string;
+  userIdentityId: string;
+  dreamMode?: BlackMarketDreamMode;
   startedAt: string;
   updatedAt: string;
   endedAt?: string;
@@ -91,6 +94,8 @@ export type BlackMarketTheaterProjectionEntry = {
   id: string;
   sessionId: string;
   characterId: string;
+  userIdentityId: string;
+  dreamMode?: BlackMarketDreamMode;
   timestamp: string;
   content: string;
   theaterTitle: string;
