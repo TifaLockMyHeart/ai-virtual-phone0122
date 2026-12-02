@@ -313,6 +313,7 @@ type ManagedGenerationOptions = {
     history: ChatMessage[];
     errorPrefix?: string;
     onDecline?: () => void | Promise<void>;
+    nonCanonTheater?: boolean;
 };
 
 const activeGenerationRuns = new Map<string, ActiveGenerationRun>();
@@ -2387,7 +2388,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         roundReasoning?: string,
         // 流式生成已让用户看着内容长出来了：落库改为立即放出，跳过 800ms 模拟打字节奏，
         // 否则预览流完一遍后消息又逐条「重播」一遍，观感像两次流式
-        revealOptions?: { instantReveal?: boolean },
+        revealOptions?: { instantReveal?: boolean; nonCanonTheater?: boolean },
     ) => {
         throwIfGenerationStopped(guard);
         const responseRoundId = createResponseRoundId();
@@ -2421,6 +2422,12 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             let savedAnyPart = false;
             for (const part of parts) {
                 throwIfGenerationStopped(guard);
+                // 番外是纯文本沙盒，不允许触发主线中的通话、资金、群管理等真实动作。
+                if (revealOptions?.nonCanonTheater && part.mediaType && [
+                    "voice_call", "video_call", "accept_red_packet", "decline_red_packet",
+                    "accept_transfer", "decline_transfer", "accept_payment_request",
+                    "decline_payment_request", "group_admin_notice",
+                ].includes(part.mediaType)) continue;
                 // Filter action types
                 if (part.mediaType === "voice_call" || part.mediaType === "video_call") {
                     if (session.isSpectator) continue; // 围观群不能把用户卷进群通话
@@ -2500,6 +2507,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         // 系统小字样式不显示面板，不在这里挂载（见 canCarryFoldedPanel）
                         senderCharacterId: r.characterId,
                         senderName: applied.senderName,
+                        nonCanonTheater: revealOptions?.nonCanonTheater || undefined,
                     });
                     savedAnyPart = true;
                     msgsSetter(prev => [...prev, msg]);
@@ -2524,6 +2532,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         // 系统小字样式不显示面板，不在这里挂载（见 canCarryFoldedPanel）
                         senderCharacterId: r.characterId,
                         senderName: pokeSender,
+                        nonCanonTheater: revealOptions?.nonCanonTheater || undefined,
                     });
                     savedAnyPart = true;
                     msgsSetter(prev => [...prev, msg]);
@@ -2557,6 +2566,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     freshStateValues: attachHere ? freshStateValues : undefined,
                     senderCharacterId: r.characterId,
                     senderName: r.characterName,
+                    nonCanonTheater: revealOptions?.nonCanonTheater || undefined,
                 }, guard);
                 throwIfGenerationStopped(guard);
                 const msg = pushChatMessage(draft);
@@ -2594,6 +2604,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     freshStateValues,
                     senderCharacterId: r.characterId,
                     senderName: r.characterName,
+                    nonCanonTheater: revealOptions?.nonCanonTheater || undefined,
                 });
                 msgsSetter(prev => [...prev, msg]);
             }
@@ -2807,6 +2818,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             reasoningText?: string;
             /** 流式生成场景：用户已看过内容逐段长出，落库立即放出、跳过模拟打字节奏 */
             instantReveal?: boolean;
+            nonCanonTheater?: boolean;
         } & GenerationRunGuard,
     ): Promise<{ hasVisible: boolean; stateValues: StateValue[]; triggerCall?: "voice" | "video"; hasDecline?: boolean }> => {
         throwIfGenerationStopped(options);
@@ -2833,6 +2845,11 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         };
         for (const p of parts) {
             throwIfGenerationStopped(options);
+            if (options?.nonCanonTheater && p.mediaType && [
+                "voice_call", "video_call", "accept_red_packet", "decline_red_packet",
+                "accept_transfer", "decline_transfer", "accept_payment_request",
+                "decline_payment_request",
+            ].includes(p.mediaType)) continue;
             if (p.mediaType === "voice_call") { triggerCall = "voice"; continue; }
             if (p.mediaType === "video_call") { triggerCall = "video"; continue; }
             if (p.mediaType === "accept_red_packet" || p.mediaType === "decline_red_packet"
@@ -2886,6 +2903,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     reasoningText: options?.reasoningText,
                     stateValues: stateValues.length > 0 ? stateValues : undefined,
                     freshStateValues,
+                    nonCanonTheater: options?.nonCanonTheater || undefined,
                 });
                 setMessages(prev => [...prev, aiMsg]);
             }
@@ -2919,6 +2937,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 reasoningText: idx === metaIdx ? options?.reasoningText : undefined,
                 stateValues: idx === metaIdx && stateValues.length > 0 ? stateValues : undefined,
                 freshStateValues: idx === metaIdx ? freshStateValues : undefined,
+                nonCanonTheater: options?.nonCanonTheater || undefined,
             }, options);
             throwIfGenerationStopped(options);
             messageDrafts.push({
@@ -3199,10 +3218,38 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         return null;
     };
 
+    /**
+     * 番外只借用主线作为背景资料，并只把本次番外指令带进生成。
+     * 旧番外不会互相续写，也不会反向进入主线。
+     */
+    const buildNonCanonTheaterHistory = (source: ChatMessage[]): ChatMessage[] => {
+        const canon = source.filter(message => !message.nonCanonTheater);
+        const latestInstruction = [...source].reverse().find(message => message.nonCanonTheater && message.role === "user");
+        if (!latestInstruction) return canon;
+        return [
+            ...canon,
+            {
+                ...latestInstruction,
+                // 仅在临时提示词里把番外指令当纯文本，避免引用/骰子等富媒体格式覆盖系统隔离说明。
+                mediaType: undefined,
+                mediaData: undefined,
+                content: [
+                    "【系统：一次性非主线番外】",
+                    "本轮只生成下面指定的番外内容。主线聊天、朋友圈、剧情和既有记忆仅可作为人物背景，不得把本番外当成已经发生的主线事实。",
+                    "本轮的好感度、占有欲、焦虑值等状态只反映番外内部设定与情节，不得继承、覆盖或修改主线数值。",
+                    "不要继续主线对话，不要执行通话、转账、红包、工具或其他外部动作。完成本次番外后即结束，不为它建立后续记忆。",
+                    "",
+                    `番外指令：${latestInstruction.content}`,
+                ].join("\n"),
+            },
+        ];
+    };
+
     const runManagedGeneration = async ({
         history,
         errorPrefix = "发送失败",
         onDecline,
+        nonCanonTheater: requestedNonCanonTheater,
     }: ManagedGenerationOptions) => {
         if (isGeneratingRef.current) {
             if (activeGenerationRuns.has(session.id)) return;
@@ -3216,7 +3263,11 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const generationRunId = generationRun.runId;
         const isCurrentGeneration = () => isGenerationRunActive(session.id, generationRunId);
         const generationGuard: GenerationRunGuard = { signal: generationRun.controller.signal, isActive: isCurrentGeneration };
+        const latestUserMessage = [...history].reverse().find(message => message.role === "user");
+        const nonCanonTheater = requestedNonCanonTheater ?? latestUserMessage?.nonCanonTheater === true;
+        const generationHistory = nonCanonTheater ? buildNonCanonTheaterHistory(history) : history;
         let shouldRunDeclineReply = false;
+        let completedNonCanonTheater = false;
 
         isGeneratingRef.current = true;
         setIsGenerating(true);
@@ -3227,7 +3278,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 let roundReasoning: string | undefined;
                 const results = await generateGroupChatCompletion(
                     session,
-                    history,
+                    generationHistory,
                     {
                         onReasoning: (t) => { roundReasoning = t; },
                         onStreamDelta: (delta) => {
@@ -3261,18 +3312,23 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     },
                     {
                         signal: generationRun.controller.signal,
-                        appTags: theaterMode ? ["group_chat"] : undefined,
+                        appTags: nonCanonTheater ? ["group_chat"] : undefined,
+                        disableTools: nonCanonTheater,
+                        includeNonCanonTheaterHistory: nonCanonTheater,
+                        skipMemorySummarization: nonCanonTheater,
                     },
                 );
                 if (!isCurrentGeneration()) return;
-                await processGroupParts(results, setMessages, generationGuard, roundReasoning, { instantReveal: isSessionStreamingEnabled(session, true) });
+                await processGroupParts(results, setMessages, generationGuard, roundReasoning, { instantReveal: isSessionStreamingEnabled(session, true), nonCanonTheater });
             } else {
                 let capturedReasoning: string | undefined;
                 const cr = await generateChatCompletion(
                     session,
-                    history,
+                    generationHistory,
                     {
-                        appTags: theaterMode ? ["chat"] : ["chat", "text"],
+                        appTags: nonCanonTheater ? ["chat"] : ["chat", "text"],
+                        nonCanonTheater,
+                        toolsAllowed: !nonCanonTheater,
                         signal: generationRun.controller.signal,
                     },
                     {
@@ -3299,12 +3355,15 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     },
                 );
                 if (!isCurrentGeneration()) return;
-                const result = await splitAndSaveAIMessages(flattenCompletionResult(cr), { ...generationGuard, reasoningText: capturedReasoning, instantReveal: isSessionStreamingEnabled(session, true) });
+                const result = await splitAndSaveAIMessages(flattenCompletionResult(cr), { ...generationGuard, reasoningText: capturedReasoning, instantReveal: isSessionStreamingEnabled(session, true), nonCanonTheater });
                 if (!isCurrentGeneration()) return;
-                scheduleFollowUp(session.id, 0, result.stateValues);
-                handleCallTrigger(result.triggerCall);
-                shouldRunDeclineReply = Boolean(result.hasDecline);
+                if (!nonCanonTheater) {
+                    scheduleFollowUp(session.id, 0, result.stateValues);
+                    handleCallTrigger(result.triggerCall);
+                    shouldRunDeclineReply = Boolean(result.hasDecline);
+                }
             }
+            completedNonCanonTheater = nonCanonTheater;
         } catch (error: any) {
             if (!isCurrentGeneration() || isAbortLikeError(error)) return;
             const errorMsg = pushChatMessage({
@@ -3314,6 +3373,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             });
             setMessages(prev => [...prev, errorMsg]);
         } finally {
+            if (completedNonCanonTheater) closeTheaterMode();
             if (finishGenerationRun(session.id, generationRunId)) {
                 isGeneratingRef.current = false;
                 setIsGenerating(false);
@@ -3563,6 +3623,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const isCurrentGeneration = () => isGenerationRunActive(session.id, generationRunId);
         const generationGuard: GenerationRunGuard = { signal: generationRun.controller.signal, isActive: isCurrentGeneration };
         let shouldRunDeclineReply = false;
+        let completedNonCanonTheater = false;
         isGeneratingRef.current = true;
         setIsGenerating(true);
         setPendingGenerate(false);
@@ -3571,11 +3632,14 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         setStreamPreview(null);
         try {
             const latestMessages = loadChatMessages(session.id);
+            const latestUserMessage = [...latestMessages].reverse().find(message => message.role === "user");
+            const nonCanonTheater = latestUserMessage?.nonCanonTheater === true;
+            const generationHistory = nonCanonTheater ? buildNonCanonTheaterHistory(latestMessages) : latestMessages;
             if (session.isGroup) {
                 const streamedImageReplacementTasks: Promise<unknown>[] = [];
                 // 每轮 LLM 调用的思维链：中间轮挂到该轮首条气泡，最终轮传给 processGroupParts
                 let pendingGroupReasoning: string | undefined;
-                const results = await generateGroupChatCompletion(session, latestMessages, {
+                const results = await generateGroupChatCompletion(session, generationHistory, {
                     onReasoning: (t) => { pendingGroupReasoning = t; },
                     onStreamDelta: (delta) => {
                         if (!isCurrentGeneration()) return;
@@ -3641,6 +3705,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                 freshStateValues: !attachedState ? freshStateValues : undefined,
                                 senderCharacterId: senderInfo.characterId,
                                 senderName: senderInfo.characterName,
+                                nonCanonTheater: nonCanonTheater || undefined,
                             }, generationGuard);
                             throwIfGenerationStopped(generationGuard);
                             const msg = pushChatMessage(draft);
@@ -3668,6 +3733,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                 freshStateValues,
                                 senderCharacterId: senderInfo.characterId,
                                 senderName: senderInfo.characterName,
+                                nonCanonTheater: nonCanonTheater || undefined,
                             });
                             setMessages(prev => [...prev, msg]);
                         }
@@ -3700,7 +3766,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         const visibleResults = parseGroupChatResponse(content, nameToId)
                             .filter(item => item.responseText.trim());
                         if (visibleResults.length > 0) {
-                            await processGroupParts(visibleResults, setMessages, generationGuard, reasoning, { instantReveal: isSessionStreamingEnabled(session, true) });
+                            await processGroupParts(visibleResults, setMessages, generationGuard, reasoning, { instantReveal: isSessionStreamingEnabled(session, true), nonCanonTheater });
                         }
 
                         throwIfGenerationStopped(generationGuard);
@@ -3735,21 +3801,26 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     },
                 }, {
                     signal: generationRun.controller.signal,
-                    appTags: theaterMode ? ["group_chat"] : undefined,
+                    appTags: nonCanonTheater ? ["group_chat"] : undefined,
+                    disableTools: nonCanonTheater,
+                    includeNonCanonTheaterHistory: nonCanonTheater,
+                    skipMemorySummarization: nonCanonTheater,
                 });
                 if (!isCurrentGeneration()) return;
                 if (streamedImageReplacementTasks.length > 0) {
                     await Promise.allSettled(streamedImageReplacementTasks);
                     throwIfGenerationStopped(generationGuard);
                 }
-                await processGroupParts(results, setMessages, generationGuard, pendingGroupReasoning, { instantReveal: isSessionStreamingEnabled(session, true) });
+                await processGroupParts(results, setMessages, generationGuard, pendingGroupReasoning, { instantReveal: isSessionStreamingEnabled(session, true), nonCanonTheater });
             } else {
                 let lastSendResult: Awaited<ReturnType<typeof splitAndSaveAIMessages>> | undefined;
                 // 每轮 LLM 调用的思维链，onReasoning 先于该轮 onTextPart 触发
                 let pendingReasoning: string | undefined;
 
-                const result = await generateChatCompletion(session, latestMessages, {
-                    appTags: theaterMode ? ["chat"] : ["chat", "text"],
+                const result = await generateChatCompletion(session, generationHistory, {
+                    appTags: nonCanonTheater ? ["chat"] : ["chat", "text"],
+                    nonCanonTheater,
+                    toolsAllowed: !nonCanonTheater,
                     signal: generationRun.controller.signal,
                 }, {
                     onReasoning: (t) => { pendingReasoning = t; },
@@ -3777,7 +3848,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         if (text.trim()) {
                             const reasoningText = pendingReasoning;
                             pendingReasoning = undefined;
-                            lastSendResult = await splitAndSaveAIMessages(text, { ...options, ...generationGuard, reasoningText, instantReveal: isSessionStreamingEnabled(session, true) });
+                            lastSendResult = await splitAndSaveAIMessages(text, { ...options, ...generationGuard, reasoningText, instantReveal: isSessionStreamingEnabled(session, true), nonCanonTheater });
                         }
                     },
                     onToolNotice: (notice) => {
@@ -3801,7 +3872,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         // bubbles. The native tool-call metadata then rides on a separate
                         // empty carrier message — mirroring the group-chat path above.
                         if (content.trim()) {
-                            await splitAndSaveAIMessages(content, { ...generationGuard, reasoningText: reasoning, instantReveal: isSessionStreamingEnabled(session, true) });
+                            await splitAndSaveAIMessages(content, { ...generationGuard, reasoningText: reasoning, instantReveal: isSessionStreamingEnabled(session, true), nonCanonTheater });
                         }
                         if (!isCurrentGeneration()) return;
                         const carrier = pushChatMessage({
@@ -3836,7 +3907,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 });
                 if (!isCurrentGeneration()) return;
 
-                if (lastSendResult) {
+                if (lastSendResult && !nonCanonTheater) {
                     scheduleFollowUp(session.id, 0, lastSendResult.stateValues);
                     const isHidden = !mountedRef.current || !isChatRoomElementVisible(wrapperRef.current);
                     if (isHidden && lastSendResult.triggerCall) {
@@ -3849,6 +3920,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     shouldRunDeclineReply = Boolean(lastSendResult.hasDecline);
                 }
             }
+            completedNonCanonTheater = nonCanonTheater;
         } catch (error: any) {
             if (!isCurrentGeneration() || isAbortLikeError(error)) return;
             const errorMsg = pushChatMessage({
@@ -3858,6 +3930,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             });
             setMessages(prev => [...prev, errorMsg]);
         } finally {
+            if (completedNonCanonTheater) closeTheaterMode();
             if (finishGenerationRun(session.id, generationRunId)) {
                 isGeneratingRef.current = false;
                 setIsGenerating(false);
@@ -3970,6 +4043,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 content: currentText,
                 mediaType: diceOnly ? "dice" : isQuoting ? "quote" : undefined,
                 mediaData: diceOnly ? { diceFace } : isQuoting ? quoteData : undefined,
+                nonCanonTheater: theaterMode || undefined,
             });
 
             setMessages(prev => [...prev, newMsg]);
@@ -3978,6 +4052,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     sessionId: session.id,
                     role: "system",
                     content: formatChatDiceResultMessage(diceFace),
+                    nonCanonTheater: theaterMode || undefined,
                 });
                 setMessages(prev => [...prev, diceAside]);
             }

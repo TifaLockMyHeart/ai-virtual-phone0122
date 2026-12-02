@@ -239,6 +239,12 @@ export type ChatMessage = {
         appHistoryRole?: ChatMessageRole;
     };
     isTyping?: boolean; // temporary flag for UI rendering
+    /**
+     * One-shot non-canon extra generated from chat's "番外指令模式".
+     * These messages stay visible in the chat transcript, but must never enter
+     * the main continuity history, relationship-state chain, or memory timeline.
+     */
+    nonCanonTheater?: boolean;
     statusPanel?: string; // AI display-only status content from [状态栏] tags
     statusRegionMode?: "custom"; // 该消息生成时会话处于自定义状态栏模式（缺省=原生渲染）
     innerMonologue?: string; // AI inner monologue content from [内心] tags
@@ -2268,6 +2274,7 @@ export function replaceGroupResponseRound(
 export function getLatestStateValues(sessionId: string): StateValue[] {
     const msgs = loadChatMessages(sessionId);
     for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].nonCanonTheater) continue;
         if (msgs[i].stateValues && msgs[i].stateValues!.length > 0) {
             return msgs[i].stateValues!;
         }
@@ -2318,6 +2325,8 @@ export function getLatestCharacterStateValues(
 
     const candidates = _loadAllMessages()
         .filter(msg => {
+            // 番外可以展示自己的一套状态值，但不能覆盖主线关系状态。
+            if (msg.nonCanonTheater) return false;
             if (!isBeforeStateCutoff(msg, options?.before)) return false;
             const ownerCharacterId = getStateOwnerCharacterId(msg, sessionsById);
             if (!ownerCharacterId || !memberIds.has(ownerCharacterId)) return false;

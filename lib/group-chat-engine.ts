@@ -286,6 +286,7 @@ export type GroupChatPromptBuildOptions = {
     disableTools?: boolean;
     promptProfile?: CustomAppPromptProfile | null;
     apiConfigId?: string;
+    includeNonCanonTheaterHistory?: boolean;
 };
 
 async function buildGroupChatPromptMessages(
@@ -396,6 +397,7 @@ async function buildGroupChatPromptMessages(
         excludeGroupSessionId: isOfflineMode ? undefined : session.id,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
         includeNativeToolHistory: usesNativeActions,
+        includeNonCanonTheaterHistory: options?.includeNonCanonTheaterHistory,
         promptTimestampOptions: groupPromptTimestampOptions,
     });
     const promptHistory = applyVisionImagePromptLimit(
@@ -804,6 +806,7 @@ export async function generateGroupChatCompletion(
         disableTools: options?.disableTools,
         promptProfile: options?.promptProfile,
         apiConfigId: options?.apiConfigId,
+        includeNonCanonTheaterHistory: options?.includeNonCanonTheaterHistory,
     });
     const chars = loadCharacters();
     const participantIds = session.participantIds || [];

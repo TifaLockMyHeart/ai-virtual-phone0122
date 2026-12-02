@@ -112,12 +112,13 @@ export type UnifiedRecentItem =
     };
 
 function isPromptHiddenChatMessage(
-    msg: Pick<ChatMessage, "mediaType" | "nativeToolResult" | "nativeToolCalls">,
-    options?: { includeNativeToolHistory?: boolean },
+    msg: Pick<ChatMessage, "mediaType" | "nativeToolResult" | "nativeToolCalls" | "nonCanonTheater">,
+    options?: { includeNativeToolHistory?: boolean; includeNonCanonTheaterHistory?: boolean },
 ): boolean {
     // 文本协议的 tool_call / tool_result 是正常上下文。只有原生工具轮的
     // 结构化残留按 includeNativeToolHistory 开关控制。
-    return (msg.nativeToolCalls?.length && !options?.includeNativeToolHistory)
+    return (msg.nonCanonTheater && !options?.includeNonCanonTheaterHistory)
+        || (msg.nativeToolCalls?.length && !options?.includeNativeToolHistory)
         || (msg.mediaType === "tool_result" && !!msg.nativeToolResult && !options?.includeNativeToolHistory)
         || msg.mediaType === "tool_notice"
         || msg.mediaType === "memory_write_request";
@@ -1045,6 +1046,8 @@ export function prepareShortTermContext(
         excludeGroupSessionId?: string;
         excludeOfflineSessionId?: string;
         includeNativeToolHistory?: boolean;
+        /** Only the active one-shot extra may opt its current instruction into prompt history. */
+        includeNonCanonTheaterHistory?: boolean;
         includeDirectChatEntries?: boolean;
         timeAware?: boolean;
         promptTimestampOptions?: PromptTimestampOptions;
@@ -1235,7 +1238,10 @@ export function prepareShortTermContext(
         }
     }
     for (let i = 0; i < history.length; i++) {
-        if (isPromptHiddenChatMessage(history[i], { includeNativeToolHistory: options?.includeNativeToolHistory })) continue;
+        if (isPromptHiddenChatMessage(history[i], {
+            includeNativeToolHistory: options?.includeNativeToolHistory,
+            includeNonCanonTheaterHistory: options?.includeNonCanonTheaterHistory,
+        })) continue;
         pool.push({ kind: "history", timestamp: history[i].createdAt, tokens: estimateTokens(history[i].content) + 4, msgIdx: i });
     }
 
@@ -1330,6 +1336,7 @@ export function prepareGroupShortTermContext(
         excludeGroupSessionId?: string;
         excludeOfflineSessionId?: string;
         includeNativeToolHistory?: boolean;
+        includeNonCanonTheaterHistory?: boolean;
         timeAware?: boolean;
         promptTimestampOptions?: PromptTimestampOptions;
     },
@@ -1480,7 +1487,10 @@ export function prepareGroupShortTermContext(
         }
     }
     for (let i = 0; i < history.length; i++) {
-        if (isPromptHiddenChatMessage(history[i], { includeNativeToolHistory: options?.includeNativeToolHistory })) continue;
+        if (isPromptHiddenChatMessage(history[i], {
+            includeNativeToolHistory: options?.includeNativeToolHistory,
+            includeNonCanonTheaterHistory: options?.includeNonCanonTheaterHistory,
+        })) continue;
         pool.push({
             kind: "history",
             timestamp: history[i].createdAt,

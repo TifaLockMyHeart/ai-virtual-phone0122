@@ -368,6 +368,8 @@ type ChatPromptBuildOptions = {
     activateAllWorldBooks?: boolean;
     toolsAllowed?: boolean;
     forceEnableTools?: boolean;
+    /** One-shot non-canon extra: visible output, isolated from main continuity and memory. */
+    nonCanonTheater?: boolean;
 };
 
 function matchesPromptProfileRef(prompt: { identifier: string; name?: string }, refs: Set<string>): boolean {
@@ -1903,6 +1905,7 @@ export async function buildChatPromptMessages(
         history: historyForPrompt,
         includeDirectChatEntries: isOfflineMode,
         includeNativeToolHistory: usesNativeActions,
+        includeNonCanonTheaterHistory: options?.nonCanonTheater,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
         promptTimestampOptions,
     });
@@ -2743,7 +2746,7 @@ async function generateChatCompletionCore(
 
     // 追问有自己的排期时兜底（followup:key），这里只为普通回复生成挂单。
     // 不 await：挂单失败或慢都不拖累本地生成；生成先结束则通过 closed 标记补撤销。
-    if (!session.isGroup && (options?.appId ?? "chat") === "chat" && !(requestAppTags ?? []).includes("followup")) {
+    if (!options?.nonCanonTheater && !session.isGroup && (options?.appId ?? "chat") === "chat" && !(requestAppTags ?? []).includes("followup")) {
         // 云端兜底可能在另一台机器上生成并经真实微信发送。把本轮最后一条
         // 用户输入/系统指令作为因果锚点带过去，避免回复拉回本地后因手机与
         // 云服务器存在亚秒级时钟偏差，被按 createdAt 重排到触发消息前面。
@@ -3119,15 +3122,17 @@ async function generateChatCompletionCore(
     }
 
     // Memory: increment event counter + check if summarization needed (non-blocking)
-    (async () => {
-        try {
-            incrementEventCounter(character.id, userIdentity?.id); // user message
-            incrementEventCounter(character.id, userIdentity?.id); // AI reply
-            await maybeRunSummarization(character.id, character.name, userIdentity?.id);
-        } catch (err) {
-            console.warn("[ChatEngine] Memory counter/summarization failed:", err);
-        }
-    })();
+    if (!options?.nonCanonTheater) {
+        (async () => {
+            try {
+                incrementEventCounter(character.id, userIdentity?.id); // user message
+                incrementEventCounter(character.id, userIdentity?.id); // AI reply
+                await maybeRunSummarization(character.id, character.name, userIdentity?.id);
+            } catch (err) {
+                console.warn("[ChatEngine] Memory counter/summarization failed:", err);
+            }
+        })();
+    }
 
     return { parts };
 }
