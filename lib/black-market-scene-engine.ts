@@ -30,6 +30,7 @@ import {
 } from "./settings-storage";
 import type { ApiConfig, PresetConfig, RegexConfig, WorldBookConfig } from "./settings-types";
 import { simpleLLMCallPreferStream } from "./simple-llm-stream";
+import { settleRelationshipEvent } from "./relationship-event-settlement";
 
 type SceneConfigs = {
   character: Character;
@@ -235,7 +236,7 @@ export async function summarizeAndRecordBlackMarketScene(sessionId: string): Pro
       ? "知识边界：这是角色私人的梦。现实用户没有参与，也不知道梦的内容；总结必须写明是梦中感受而非现实事实。"
       : "",
     session.dreamMode && session.dreamMode !== "shared"
-      ? "梦境余波数值规则：梦境首次单独造成的好感度变化绝对值不超过4，占有欲与焦虑值变化绝对值不超过6；实际变化必须按梦境强度、角色人设和当前主线匹配，轻微梦境可以为0，禁止把上限当固定增量。"
+      ? "梦境余波数值规则：梦境首次单独造成的每项关系数值变化绝对值不超过2；实际变化必须按梦境强度、角色人设和当前主线匹配，轻微梦境可以为0，禁止把上限当固定增量。"
       : "",
     "",
     "剧情记录：",
@@ -249,6 +250,26 @@ export async function summarizeAndRecordBlackMarketScene(sessionId: string): Pro
   });
   const summary = (result.content || "").trim();
   if (!summary) throw new ChatEngineError(result.error || "记忆总结为空。");
+
+  // 梦境先结算现实余波，成功后才结束会话。失败时保留原场景供重试，
+  // 且同一 sessionId 的重试会 upsert，不会重复叠加。
+  if (session.dreamMode) {
+    await settleRelationshipEvent({
+      source: "dream",
+      sourceId: session.id,
+      characterId: session.characterId,
+      userIdentityId: session.userIdentityId,
+      userName: session.userName,
+      transcript: formatSceneTranscript(session),
+      occurredAt: new Date().toISOString(),
+      appId: BLACK_MARKET_BINDING_APP_ID,
+      maxDelta: 2,
+      contextLabel: "梦境与醒后内在余波",
+      knowledgeBoundary: session.dreamMode === "shared"
+        ? "这是梦境，不得当成现实已经发生的事实；只计算醒后可能保留的情绪与关注变化。"
+        : "这是角色私人的梦，现实用户没有参与、并不知道内容。不得把梦中事件当现实事实或让用户凭空知情，只计算角色醒后的内在余波。",
+    });
+  }
 
   const ended = endBlackMarketSceneSession(sessionId, summary);
   const finalSession = ended ?? session;

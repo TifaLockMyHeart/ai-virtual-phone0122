@@ -527,6 +527,9 @@ async function fireOnlineProactive(rule: OnlineProactiveRule, dueActiveElapsedMs
             ...refreshedPresence,
             activeElapsedMs: Math.max(refreshedPresence.activeElapsedMs, dueActiveElapsedMs),
         });
+        // 上线主动与冷场重连是两条独立机制：上线主动做过判断后，
+        // 冷场必须等用户真正回复并完成一轮正常对话，不能立刻复用旧锚点接力。
+        waitForUserBeforeIdleReconnect(session.id);
         window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: session.id } }));
     } finally {
         backgroundGeneratingSessions.delete(session.id);

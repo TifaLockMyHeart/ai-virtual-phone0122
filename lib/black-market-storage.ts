@@ -663,7 +663,7 @@ export function recordBlackMarketTheaterProjectionEvent(input: {
     timestamp,
     theaterTitle,
     content: input.dreamMode && input.dreamMode !== "shared"
-      ? `[私人梦境 ${time}] ${characterName}独自做了一个《${theaterTitle}》相关的梦：${summary}。这是梦中体验与内在余波，不是现实事实；现实中的${userName}没有参与，也不知道梦的内容。[梦境余波约束：因本梦单独造成的首次状态变化，好感度绝对值≤4，占有欲与焦虑值绝对值≤6；实际幅度必须匹配梦境强度、人设和主线，轻微梦境可为0。仅首次体现一次，不得因同一梦重复累计。]`
+      ? `[私人梦境 ${time}] ${characterName}独自做了一个《${theaterTitle}》相关的梦：${summary}。这是梦中体验与内在余波，不是现实事实；现实中的${userName}没有参与，也不知道梦的内容。[梦境余波约束：因本梦单独造成的每项关系状态变化绝对值≤2；实际幅度必须匹配梦境强度、人设和主线，轻微梦境可为0。仅首次体现一次，不得因同一梦重复累计。]`
       : `[小剧场 ${time}] ${characterName}和${userName}经历了一段《${theaterTitle}》相关事件：${summary}`,
   };
   const key = projectionStorageKey(input.characterId, input.userIdentityId);

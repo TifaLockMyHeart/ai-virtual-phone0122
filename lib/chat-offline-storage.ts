@@ -1,9 +1,21 @@
-import { loadChatSessions } from "./chat-storage";
+import { loadChatSessions, type StateValue } from "./chat-storage";
 import { formatChatTimestamp } from "./llm-prompt-assembler";
 import { kvGet, kvRemove, kvSet, registerDynamicPrefix } from "./kv-db";
+import { getRelationshipEventSnapshot, removeRelationshipEventSnapshot } from "./relationship-event-storage";
 
 const CHAT_OFFLINE_TURNS_PREFIX = "ai_phone_chat_offline_turns:";
+const CHAT_OFFLINE_SCENE_PREFIX = "ai_phone_chat_offline_scene:";
 registerDynamicPrefix(CHAT_OFFLINE_TURNS_PREFIX);
+registerDynamicPrefix(CHAT_OFFLINE_SCENE_PREFIX);
+
+export type ChatOfflineScene = {
+    id: string;
+    sessionId: string;
+    characterId: string;
+    userIdentityId: string;
+    startedAt: string;
+    baselineValues: StateValue[];
+};
 
 export type ChatOfflineTurn = {
     id: string;
@@ -16,6 +28,8 @@ export type ChatOfflineTurn = {
     reasoningText?: string; // 模型思维链（reasoning/CoT）内容
     thinkingText?: string; // 预设格式 <thinking> 标签解析出的思维链（展示优先于 reasoningText）
     thinkingTag?: string; // 实际用于提取思维链的标签名（preset.thinking_tag 或默认 thinking）
+    /** All turns with the same id form one resumable offline scene. */
+    sceneId?: string;
     createdAt: string;
 };
 
@@ -61,6 +75,7 @@ function normalizeTurn(value: unknown): ChatOfflineTurn | null {
         reasoningText: typeof item.reasoningText === "string" ? item.reasoningText : undefined,
         thinkingText: typeof item.thinkingText === "string" ? item.thinkingText : undefined,
         thinkingTag: typeof item.thinkingTag === "string" ? item.thinkingTag : undefined,
+        sceneId: typeof item.sceneId === "string" ? item.sceneId : undefined,
         createdAt: item.createdAt,
     };
 }
@@ -88,7 +103,12 @@ export function saveChatOfflineTurns(sessionId: string, turns: ChatOfflineTurn[]
 }
 
 export function clearChatOfflineTurns(sessionId: string): void {
+    const sceneIds = new Set(loadChatOfflineTurns(sessionId).map(turn => turn.sceneId).filter(Boolean) as string[]);
+    const active = getActiveChatOfflineScene(sessionId);
+    if (active) sceneIds.add(active.id);
+    for (const sceneId of sceneIds) removeRelationshipEventSnapshot("offline_scene", sceneId);
     kvRemove(storageKey(sessionId));
+    kvRemove(sceneStorageKey(sessionId));
 }
 
 export function appendChatOfflineTurn(input: {
@@ -101,6 +121,7 @@ export function appendChatOfflineTurn(input: {
     reasoningText?: string;
     thinkingText?: string;
     thinkingTag?: string;
+    sceneId?: string;
 }): ChatOfflineTurn {
     const turn: ChatOfflineTurn = {
         id: createTurnId(),
@@ -113,6 +134,7 @@ export function appendChatOfflineTurn(input: {
         reasoningText: input.reasoningText,
         thinkingText: input.thinkingText,
         thinkingTag: input.thinkingTag,
+        sceneId: input.sceneId,
         createdAt: new Date().toISOString(),
     };
     saveChatOfflineTurns(input.sessionId, [...loadChatOfflineTurns(input.sessionId), turn]);
@@ -122,25 +144,126 @@ export function appendChatOfflineTurn(input: {
 export function updateChatOfflineTurn(
     sessionId: string,
     turnId: string,
-    patch: Partial<Pick<ChatOfflineTurn, "userContent" | "assistantContent" | "summary" | "summaryTag" | "rawText" | "reasoningText" | "thinkingText" | "thinkingTag">>,
+    patch: Partial<Pick<ChatOfflineTurn, "userContent" | "assistantContent" | "summary" | "summaryTag" | "rawText" | "reasoningText" | "thinkingText" | "thinkingTag" | "sceneId">>,
 ): ChatOfflineTurn | null {
-    let updated: ChatOfflineTurn | null = null;
-    const turns = loadChatOfflineTurns(sessionId).map((turn) => {
-        if (turn.id !== turnId) return turn;
-        updated = {
-            ...turn,
-            ...patch,
-            summaryTag: patch.summaryTag?.trim() || turn.summaryTag || "summary",
-        };
-        return updated;
-    });
-    if (updated) saveChatOfflineTurns(sessionId, turns);
+    const existing = loadChatOfflineTurns(sessionId);
+    const target = existing.find(turn => turn.id === turnId);
+    if (!target) return null;
+    const updated: ChatOfflineTurn = {
+        ...target,
+        ...patch,
+        summaryTag: patch.summaryTag?.trim() || target.summaryTag || "summary",
+    };
+    const turns = existing.map(turn => turn.id === turnId ? updated : turn);
+    saveChatOfflineTurns(sessionId, turns);
+    if (updated.sceneId) reopenSettledChatOfflineScene(sessionId, updated.sceneId);
     return updated;
 }
 
+function sceneStorageKey(sessionId: string): string {
+    return `${CHAT_OFFLINE_SCENE_PREFIX}${sessionId}`;
+}
+
+function normalizeStateValues(value: unknown): StateValue[] {
+    if (!Array.isArray(value)) return [];
+    return value.flatMap(raw => {
+        if (!raw || typeof raw !== "object") return [];
+        const item = raw as Partial<StateValue>;
+        const name = typeof item.name === "string" ? item.name.trim() : "";
+        const number = Number(item.value);
+        return name && Number.isFinite(number)
+            ? [{ name, value: Math.max(0, Math.min(100, Math.round(number))) }]
+            : [];
+    });
+}
+
+export function getActiveChatOfflineScene(sessionId: string): ChatOfflineScene | null {
+    try {
+        const raw = kvGet(sceneStorageKey(sessionId));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Partial<ChatOfflineScene>;
+        if (typeof parsed.id !== "string" || typeof parsed.sessionId !== "string") return null;
+        if (typeof parsed.characterId !== "string" || typeof parsed.userIdentityId !== "string") return null;
+        if (typeof parsed.startedAt !== "string") return null;
+        return {
+            id: parsed.id,
+            sessionId: parsed.sessionId,
+            characterId: parsed.characterId,
+            userIdentityId: parsed.userIdentityId,
+            startedAt: parsed.startedAt,
+            baselineValues: normalizeStateValues(parsed.baselineValues),
+        };
+    } catch {
+        return null;
+    }
+}
+
+export function ensureActiveChatOfflineScene(input: {
+    sessionId: string;
+    characterId: string;
+    userIdentityId: string;
+    baselineValues: StateValue[];
+}): ChatOfflineScene {
+    const current = getActiveChatOfflineScene(input.sessionId);
+    if (current
+        && current.characterId === input.characterId
+        && current.userIdentityId === input.userIdentityId
+    ) return current;
+    const startedAt = new Date().toISOString();
+    const scene: ChatOfflineScene = {
+        id: `offline_scene_${input.sessionId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        sessionId: input.sessionId,
+        characterId: input.characterId,
+        userIdentityId: input.userIdentityId,
+        startedAt,
+        baselineValues: normalizeStateValues(input.baselineValues),
+    };
+    kvSet(sceneStorageKey(input.sessionId), JSON.stringify(scene));
+    return scene;
+}
+
+export function closeActiveChatOfflineScene(sessionId: string, expectedSceneId?: string): void {
+    const current = getActiveChatOfflineScene(sessionId);
+    if (!current || (expectedSceneId && current.id !== expectedSceneId)) return;
+    kvRemove(sceneStorageKey(sessionId));
+}
+
+export function getChatOfflineSceneTurns(sessionId: string, sceneId: string): ChatOfflineTurn[] {
+    return loadChatOfflineTurns(sessionId).filter(turn => turn.sceneId === sceneId);
+}
+
+/** Editing/retrying a settled scene reopens the same source id and baseline for recalculation. */
+export function reopenSettledChatOfflineScene(sessionId: string, sceneId: string): ChatOfflineScene | null {
+    const snapshot = getRelationshipEventSnapshot("offline_scene", sceneId);
+    if (!snapshot) return getActiveChatOfflineScene(sessionId);
+    const current = getActiveChatOfflineScene(sessionId);
+    if (current && current.id !== sceneId) return current;
+    const scene: ChatOfflineScene = {
+        id: sceneId,
+        sessionId,
+        characterId: snapshot.characterId,
+        userIdentityId: snapshot.userIdentityId,
+        startedAt: snapshot.occurredAt,
+        baselineValues: snapshot.baselineValues,
+    };
+    kvSet(sceneStorageKey(sessionId), JSON.stringify(scene));
+    return scene;
+}
+
 export function deleteChatOfflineTurn(sessionId: string, turnId: string): ChatOfflineTurn[] {
-    const next = loadChatOfflineTurns(sessionId).filter((turn) => turn.id !== turnId);
+    const turns = loadChatOfflineTurns(sessionId);
+    const removed = turns.find(turn => turn.id === turnId);
+    const next = turns.filter((turn) => turn.id !== turnId);
     saveChatOfflineTurns(sessionId, next);
+    if (removed?.sceneId) {
+        const activeBefore = getActiveChatOfflineScene(sessionId);
+        if (next.some(turn => turn.sceneId === removed.sceneId)
+            && (!activeBefore || activeBefore.id === removed.sceneId)
+        ) reopenSettledChatOfflineScene(sessionId, removed.sceneId);
+        else removeRelationshipEventSnapshot("offline_scene", removed.sceneId);
+    }
+    const active = getActiveChatOfflineScene(sessionId);
+    if (active && !next.some(turn => turn.sceneId === active.id)) closeActiveChatOfflineScene(sessionId, active.id);
     return next;
 }
 
@@ -148,8 +271,18 @@ export function deleteChatOfflineTurnsFrom(sessionId: string, turnId: string): C
     const turns = loadChatOfflineTurns(sessionId);
     const idx = turns.findIndex((turn) => turn.id === turnId);
     if (idx < 0) return turns;
+    const removedSceneIds = new Set(turns.slice(idx).map(turn => turn.sceneId).filter(Boolean) as string[]);
     const next = turns.slice(0, idx);
     saveChatOfflineTurns(sessionId, next);
+    const activeBefore = getActiveChatOfflineScene(sessionId);
+    for (const sceneId of removedSceneIds) {
+        if (next.some(turn => turn.sceneId === sceneId)
+            && (!activeBefore || activeBefore.id === sceneId)
+        ) reopenSettledChatOfflineScene(sessionId, sceneId);
+        else removeRelationshipEventSnapshot("offline_scene", sceneId);
+    }
+    const active = getActiveChatOfflineScene(sessionId);
+    if (active && !next.some(turn => turn.sceneId === active.id)) closeActiveChatOfflineScene(sessionId, active.id);
     return next;
 }
 

@@ -15,6 +15,7 @@ import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import { emitChatPluginEvent, runChatPluginTransformSync } from "./chat-plugin-hooks";
 import { parseAIResponse } from "./rich-message-parser";
 import { extractTextToolDirectiveText } from "./text-tool-protocol";
+import { loadRelationshipEventSnapshotsForCharacter } from "./relationship-event-storage";
 
 export const DEFAULT_VISION_IMAGE_PROMPT_LIMIT = 1;
 export const MAX_VISION_IMAGE_PROMPT_LIMIT = 20;
@@ -2329,7 +2330,7 @@ export function getLatestCharacterStateValues(
     const targetUserIdentityId = options?.userIdentityId
         || resolveUserIdentity(characterId, "chat")?.id;
 
-    const candidates = _loadAllMessages()
+    const messageCandidates = _loadAllMessages()
         .filter(msg => {
             // 番外可以展示自己的一套状态值，但不能覆盖主线关系状态。
             if (msg.nonCanonTheater) return false;
@@ -2341,11 +2342,25 @@ export function getLatestCharacterStateValues(
                 || resolveUserIdentity(ownerCharacterId, "chat")?.id;
             return snapshotTargetId === targetUserIdentityId;
         })
-        .sort((a, b) => {
-            const timeDiff = getMessageTimeValue(b) - getMessageTimeValue(a);
-            if (timeDiff !== 0) return timeDiff;
-            return b.id.localeCompare(a.id);
-        });
+        .map(msg => ({
+            id: msg.id,
+            createdAt: msg.createdAt,
+            stateValues: msg.stateValues || [],
+        }));
+
+    const eventCandidates = loadRelationshipEventSnapshotsForCharacter(characterId, targetUserIdentityId)
+        .filter(event => isBeforeStateCutoff({ id: event.id, createdAt: event.occurredAt }, options?.before))
+        .map(event => ({
+            id: event.id,
+            createdAt: event.occurredAt,
+            stateValues: event.stateValues,
+        }));
+
+    const candidates = [...messageCandidates, ...eventCandidates].sort((a, b) => {
+        const timeDiff = getMessageTimeValue(b) - getMessageTimeValue(a);
+        if (timeDiff !== 0) return timeDiff;
+        return b.id.localeCompare(a.id);
+    });
 
     return candidates[0]?.stateValues || [];
 }
