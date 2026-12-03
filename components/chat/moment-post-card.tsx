@@ -254,6 +254,24 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     // Liked names list
     const likeNames = post.likes.map(l => getAuthorName(l.authorType, l.authorId, l.authorName, l.userIdentityId));
     const commentThreads = useMemo(() => buildTwoLevelMomentThreads(comments), [comments]);
+    const getReplyTargetName = (comment: MomentComment): string | null => {
+        if (!comment.replyToAuthorId && !comment.replyToCommentId) return null;
+        if (comment.replyToAuthorType === "npc" && !comment.replyToAuthorName) {
+            const parent = comment.replyToCommentId
+                ? comments.find(candidate => candidate.id === comment.replyToCommentId)
+                : undefined;
+            if (parent) {
+                return getAuthorName(parent.authorType, parent.authorId, parent.authorName, parent.userIdentityId);
+            }
+        }
+        if (!comment.replyToAuthorId) return null;
+        return getAuthorName(
+            comment.replyToAuthorType || "character",
+            comment.replyToAuthorId,
+            comment.replyToAuthorName,
+            comment.replyToUserIdentityId,
+        ) || null;
+    };
     const fallbackPhotoDescription = post.photoDescription && !post.photoUrl
         ? post.photoDescription
         : null;
@@ -619,9 +637,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                             {commentThreads.map(({ root, replies }) => {
                                 const rootName = getAuthorName(root.authorType, root.authorId, root.authorName, root.userIdentityId);
                                 const rootAvatar = getAuthorAvatar(root.authorType, root.authorId, root.userIdentityId);
-                                const rootReplyName = root.replyToAuthorId
-                                    ? getAuthorName(root.replyToAuthorType || "character", root.replyToAuthorId, root.replyToAuthorName, root.replyToUserIdentityId)
-                                    : null;
+                                const rootReplyName = getReplyTargetName(root);
 
                                 return (
                                     <div key={root.id} className="feed-comment feed-comment-root w-full">
@@ -705,9 +721,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                                 {replies.map((reply) => {
                                                     const replyName = getAuthorName(reply.authorType, reply.authorId, reply.authorName, reply.userIdentityId);
                                                     const replyAvatar = getAuthorAvatar(reply.authorType, reply.authorId, reply.userIdentityId);
-                                                    const replyTargetName = reply.replyToAuthorId
-                                                        ? getAuthorName(reply.replyToAuthorType || "character", reply.replyToAuthorId, reply.replyToAuthorName, reply.replyToUserIdentityId)
-                                                        : null;
+                                                    const replyTargetName = getReplyTargetName(reply);
                                                     return (
                                                         <div
                                                             key={reply.id}

@@ -26,7 +26,7 @@ import {
     loadMomentsConfig,
     updateMomentPost,
 } from "./moments-storage";
-import type { MomentPost, MomentComment, PendingReaction } from "./moments-types";
+import type { MomentPost, MomentComment, PendingMomentReactionItem, PendingReaction } from "./moments-types";
 import { resolveMomentUserIdentity } from "./moment-user-identity";
 import {
     resolveBinding,
@@ -66,6 +66,12 @@ import {
     isMomentRealCharacterAllowedForViewer,
 } from "./character-world-storage";
 import { resolveCharacterIdentityRootId } from "./character-identity";
+import {
+    scheduleNpcReactionGeneration,
+    scheduleNpcReactionItems,
+    scheduleRealCharacterReactions,
+    staggerOverdueMomentTasks,
+} from "./moments-reaction-scheduler";
 
 // ── Constants ──
 
@@ -75,6 +81,7 @@ import { resolveCharacterIdentityRootId } from "./character-identity";
 let started = false;
 let isGenerating = false;
 let cancelReactionPoll: (() => void) | null = null;
+let cancelForegroundResume: (() => void) | null = null;
 const firingSet = new Set<string>();
 
 // ── Public API ──
@@ -85,11 +92,38 @@ export function startMomentsService() {
     staggerOverduePosts();
     repairMissingCharacterPostReactionTasks();
     startReactionPoll(); // unified poll handles both reactions AND scheduled posts
+    startForegroundResume();
 }
 
 export function stopMomentsService() {
     stopReactionPoll();
+    cancelForegroundResume?.();
+    cancelForegroundResume = null;
     started = false;
+}
+
+function startForegroundResume(): void {
+    if (typeof window === "undefined" || cancelForegroundResume) return;
+    const resume = () => {
+        if (document.visibilityState === "hidden") return;
+        staggerOverdueMomentTasks();
+        // Run immediately instead of waiting for a background worker heartbeat.
+        pollPendingReactions();
+        // Recreate the heartbeat if iOS terminated its worker while suspended.
+        stopReactionPoll();
+        startReactionPoll();
+    };
+    const onVisibility = () => {
+        if (document.visibilityState === "visible") resume();
+    };
+    window.addEventListener("pageshow", resume);
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", onVisibility);
+    cancelForegroundResume = () => {
+        window.removeEventListener("pageshow", resume);
+        window.removeEventListener("focus", resume);
+        document.removeEventListener("visibilitychange", onVisibility);
+    };
 }
 
 // ── Scheduling ──
@@ -376,8 +410,9 @@ async function triggerAIPost(characterId: string): Promise<void> {
             .catch(err => console.warn("[Moments] Summarization check failed:", err));
 
         dispatchMomentsUpdated();
-        // Character's post → NPC reactions (not other main characters)
-        generateNPCReactions(post, character);
+        // Real contacts and temporary NPCs are separate reaction pipelines.
+        scheduleRealCharacterReactions(post);
+        scheduleNpcReactionGeneration(post, character.id);
 
     } finally {
         isGenerating = false;
@@ -386,25 +421,10 @@ async function triggerAIPost(characterId: string): Promise<void> {
 
 /** Called when user publishes a post — trigger AI reactions. */
 export function onUserPost(post: MomentPost): void {
-    triggerAIReactionsForPost(post, "user");
+    scheduleRealCharacterReactions(post);
 }
 
 // ── NPC Reactions (for character posts) ──
-
-function generateNPCReactions(
-    post: MomentPost,
-    _character: Character,
-): void {
-    // Persist task to localStorage — survives refresh.
-    const cfg = loadMomentsConfig();
-    const delay = (cfg.npcReactionDelayMin + Math.random() * cfg.npcReactionDelayMin) * 60 * 1000;
-    addPendingReaction({
-        type: "npc_reaction",
-        postId: post.id,
-        characterId: _character.id,
-        fireAt: Date.now() + delay,
-    });
-}
 
 /**
  * Older builds could delete a reaction task after a transient LLM/protocol
@@ -415,7 +435,7 @@ function repairMissingCharacterPostReactionTasks(): void {
     const cutoff = Date.now() - 48 * 60 * 60 * 1000;
     const characterIds = new Set(loadCharacters().map(character => character.id));
     const pendingPostIds = new Set(loadPendingReactions()
-        .filter(task => task.type === "npc_reaction")
+        .filter(task => task.type === "npc_reaction" || task.type === "npc_reaction_item")
         .map(task => task.postId));
     let offset = 0;
 
@@ -424,7 +444,8 @@ function repairMissingCharacterPostReactionTasks(): void {
         const createdAt = Date.parse(post.createdAt);
         if (!Number.isFinite(createdAt) || createdAt < cutoff) continue;
         if (!characterIds.has(post.authorId) || pendingPostIds.has(post.id)) continue;
-        if (post.likes.length > 0 || loadMomentComments(post.id).length > 0) continue;
+        if (post.likes.some(like => like.authorType === "npc")
+            || loadMomentComments(post.id).some(comment => comment.authorType === "npc")) continue;
 
         addPendingReaction({
             type: "npc_reaction",
@@ -456,7 +477,8 @@ async function buildNPCReactionMessages(
     llmMessages.push({
         role: "user",
         content: [
-            "请为上面的朋友圈生成自然的朋友互动。至少生成一项点赞或评论，不要让两个区块同时为空。",
+            "请为上面的朋友圈生成自然的临时 NPC 朋友互动。至少生成一项点赞或评论，不要让两个区块同时为空。",
+            "已创建的正式角色会走独立互动链路；这里禁止使用任何已创建角色或 USER 账号的名字，只能生成临时 NPC。",
             "严格只按以下协议输出：",
             "[NPC点赞]",
             "昵称之间用逗号分隔；没有点赞则留空",
@@ -548,67 +570,39 @@ async function generateNPCReactionsViaLLM(
             displayName: name,
         };
     };
-    const hasSameLike = (likes: MomentPost["likes"], actor: ReturnType<typeof resolveGeneratedMomentActor>["actor"]): boolean => (
-        likes.some(like => {
-            if (actor.authorType === "character") {
-                return like.authorType === "character" && like.authorId === actor.authorId;
-            }
-            return like.authorType === "npc"
-                && normalizeIdentityName(like.authorName || "") === normalizeIdentityName(actor.authorName);
-        })
-    );
     const isGeneratedActorAllowed = (actor: ReturnType<typeof resolveGeneratedMomentActor>["actor"]): boolean => {
-        if (actor.authorType !== "character") {
-            // A different USER account must never be persisted as a fabricated
-            // NPC merely because only the currently-bound identity was in the prompt.
-            return !userIdentityNames.has(normalizeIdentityName(actor.authorName));
-        }
-        if (post.authorType === "character" && actor.authorId === post.authorId) {
-            console.warn("[Moments] Skipping NPC-generated reaction by the post author character.");
-            return false;
-        }
-        if (post.authorType === "character"
-            && resolveCharacterIdentityRootId(actor.authorId, chars) === resolveCharacterIdentityRootId(post.authorId, chars)) {
-            console.warn("[Moments] Skipping public reaction by another account of the post author's real person.");
-            return false;
-        }
-        return isMomentRealCharacterAllowedForPost(post, actor.authorId, character.id);
+        // Real contacts use the independent character-reaction pipeline. This
+        // generation pass is strictly for temporary NPCs, and can never invent
+        // another USER identity as an NPC.
+        if (actor.authorType === "character") return false;
+        return !userIdentityNames.has(normalizeIdentityName(actor.authorName));
     };
 
-    // Parse NPC likes
     const likeMatch = responseText.match(/\[NPC点赞\]\s*([\s\S]*?)\s*\[\/NPC点赞\]/);
     const commentMatch = responseText.match(/\[NPC评论\]\s*([\s\S]*?)\s*\[\/NPC评论\]/);
     if (!likeMatch || !commentMatch) {
         console.warn("[Moments] NPC reaction response missing required protocol blocks; will retry.");
         return false;
     }
-    let reactionsCreated = 0;
-    if (likeMatch) {
-        const likeNames = likeMatch[1].split(/[,，]/).map(n => n.trim()).filter(Boolean);
-        const posts = loadMomentPosts();
-        const p = posts.find(pp => pp.id === post.id);
-        if (p) {
-            for (const name of likeNames) {
-                const { actor } = resolveGeneratedMomentActor(name, "npc_like");
-                if (!isGeneratedActorAllowed(actor)) continue;
-                if (hasSameLike(p.likes, actor)) continue;
-                p.likes.push({
-                    ...actor,
-                    createdAt: new Date().toISOString(),
-                });
-                reactionsCreated += 1;
-            }
-            saveMomentPosts(posts);
-        }
+    const reactionItems: PendingMomentReactionItem[] = [];
+    const existingNpcLikeNames = new Set(post.likes
+        .filter(like => like.authorType === "npc")
+        .map(like => normalizeIdentityName(like.authorName || "")));
+    for (const name of likeMatch[1].split(/[,，]/).map(value => value.trim()).filter(Boolean)) {
+        const { actor } = resolveGeneratedMomentActor(name, "npc_like");
+        if (!isGeneratedActorAllowed(actor)) continue;
+        const key = normalizeIdentityName(actor.authorName || "");
+        if (!key || existingNpcLikeNames.has(key)) continue;
+        existingNpcLikeNames.add(key);
+        reactionItems.push({ kind: "like", actor });
     }
 
     // Parse NPC comments (supports "昵称: 内容" and "昵称 回复 被回复者: 内容")
     const commentBlock = commentMatch ? commentMatch[1] : "";
 
-    const npcCommentsCreated: MomentComment[] = [];
-
     if (commentBlock) {
-        // Collect all NPC comment IDs created in this batch for cross-referencing replies
+        // Existing ids are kept directly. Comments planned in this batch use a
+        // name lookup and resolve their parent only when the item becomes visible.
         const npcNameToCommentId = new Map<string, string>();
         const characterReplyTargetNames = new Set<string>();
         // Also map existing comment authors for reply resolution
@@ -632,6 +626,7 @@ async function generateNPCReactionsViaLLM(
         }
         const resolveNpcReplyTarget = (replyToName: string): {
             replyToCommentId?: string;
+            replyToLookupName?: string;
             replyToAuthorId: string;
             replyToAuthorType: "user" | "character" | "npc";
             replyToAuthorName: string;
@@ -639,7 +634,9 @@ async function generateNPCReactionsViaLLM(
         } | null => {
             const targetName = replyToName.trim();
             if (!targetName) return null;
-            const replyToCommentId = npcNameToCommentId.get(targetName) || undefined;
+            const targetRef = npcNameToCommentId.get(targetName) || undefined;
+            const replyToCommentId = targetRef?.startsWith("pending:") ? undefined : targetRef;
+            const replyToLookupName = targetRef?.startsWith("pending:") ? targetName : undefined;
             if (normalizeIdentityName(targetName) === normalizeIdentityName(userDisplayName)) {
                 if (!replyToCommentId) {
                     console.warn(`[Moments] Skipping NPC reply to user without existing target: "${targetName}"`);
@@ -647,6 +644,7 @@ async function generateNPCReactionsViaLLM(
                 }
                 return {
                     replyToCommentId,
+                    replyToLookupName,
                     replyToAuthorId: "user",
                     replyToAuthorType: "user",
                     replyToAuthorName: targetName,
@@ -669,6 +667,7 @@ async function generateNPCReactionsViaLLM(
                 }
                 return {
                     replyToCommentId,
+                    replyToLookupName,
                     replyToAuthorId: replyChar.id,
                     replyToAuthorType: "character",
                     replyToAuthorName: targetName,
@@ -680,6 +679,7 @@ async function generateNPCReactionsViaLLM(
             }
             return {
                 replyToCommentId,
+                replyToLookupName,
                 replyToAuthorId: targetName,
                 replyToAuthorType: "npc",
                 replyToAuthorName: targetName,
@@ -687,9 +687,6 @@ async function generateNPCReactionsViaLLM(
         };
 
         const lines = commentBlock.split("\n").map(l => l.trim()).filter(Boolean);
-        const npcCommentBatchStart = Date.now();
-        let npcCommentBatchOffset = 0;
-        const nextNpcCommentCreatedAt = () => new Date(npcCommentBatchStart + npcCommentBatchOffset++).toISOString();
         for (const line of lines) {
             // Try "昵称 回复 被回复者: 内容" format first
             const replyMatch = line.match(/^(.+?)\s+回复\s+(.+?)\s*[:：]\s*(.+)$/);
@@ -704,18 +701,14 @@ async function generateNPCReactionsViaLLM(
                 const replyTarget = resolveNpcReplyTarget(replyToName);
                 if (!replyTarget) continue;
 
-                const newComment = addMomentComment({
-                    postId: post.id,
-                    ...actor,
+                reactionItems.push({
+                    kind: "comment",
+                    actor,
                     content,
-                    createdAt: nextNpcCommentCreatedAt(),
                     ...replyTarget,
                 });
-                npcCommentsCreated.push(newComment);
-                reactionsCreated += 1;
-                npcNameToCommentId.set(name, newComment.id);
-                npcNameToCommentId.set(displayName, newComment.id);
-                if (actor.authorType === "character") characterReplyTargetNames.add(displayName);
+                npcNameToCommentId.set(name, `pending:${displayName}`);
+                npcNameToCommentId.set(displayName, `pending:${displayName}`);
                 continue;
             }
 
@@ -750,70 +743,30 @@ async function generateNPCReactionsViaLLM(
                 Object.assign(replyFields, replyTarget);
             }
 
-            const newComment = addMomentComment({
-                postId: post.id,
-                ...actor,
+            reactionItems.push({
+                kind: "comment",
+                actor,
                 content,
-                createdAt: nextNpcCommentCreatedAt(),
                 ...replyFields,
-            } as Parameters<typeof addMomentComment>[0]);
-            npcCommentsCreated.push(newComment);
-            reactionsCreated += 1;
-            npcNameToCommentId.set(name, newComment.id);
-            npcNameToCommentId.set(displayName, newComment.id);
-            if (actor.authorType === "character") characterReplyTargetNames.add(displayName);
+            } as PendingMomentReactionItem);
+            npcNameToCommentId.set(name, `pending:${displayName}`);
+            npcNameToCommentId.set(displayName, `pending:${displayName}`);
         }
     }
 
-    dispatchMomentsUpdated();
-
-    // Trigger character reply if NPC comments were added
-    if (npcCommentsCreated.length > 0) {
-        triggerCharacterReplyIfNeeded(post, npcCommentsCreated);
-    }
-    if (reactionsCreated === 0) {
+    if (reactionItems.length === 0) {
         console.warn("[Moments] NPC reaction response contained no usable interactions; will retry.");
         return false;
     }
+    scheduleNpcReactionItems(post, reactionItems);
     return true;
 }
 
 // ── AI Reactions (for user posts) ──
 
 function triggerAIReactionsForPost(post: MomentPost, excludeAuthorId: string): void {
-    const chars = loadCharacters();
-    const contacts = loadChatContacts();
-
-    const visibleChars = contacts
-        .filter(c => post.visibility.includes(c.characterId) && c.characterId !== excludeAuthorId)
-        .map(c => ({
-            contact: c,
-            char: chars.find(ch => ch.id === c.characterId),
-        }))
-        .filter(c => c.char) as { contact: typeof contacts[0]; char: Character }[];
-
-    // Collect who will comment
-    const cfg = loadMomentsConfig();
-    const commenters: Character[] = [];
-    for (const { char } of visibleChars) {
-        if (Math.random() < cfg.commentProb) {
-            commenters.push(char);
-        }
-    }
-
-    // Persist tasks to localStorage — survives refresh.
-    if (commenters.length > 0) {
-        let fireAt = Date.now() + (cfg.firstCommentDelaySec + Math.random() * cfg.firstCommentDelaySec) * 1000;
-        for (const char of commenters) {
-            addPendingReaction({
-                type: "ai_comment",
-                postId: post.id,
-                characterId: char.id,
-                fireAt,
-            });
-            fireAt += (cfg.commentGapSec + Math.random() * cfg.commentGapSec * 2) * 1000;
-        }
-    }
+    void excludeAuthorId; // retained for compatibility with older call sites
+    scheduleRealCharacterReactions(post);
 }
 
 async function generateAIComment(post: MomentPost, character: Character): Promise<boolean> {
@@ -1175,7 +1128,7 @@ function triggerCharacterReplyIfNeeded(
             type: "character_reply",
             postId: post.id,
             characterId: charId,
-            fireAt: Date.now() + (loadMomentsConfig().replyDelaySec + Math.random() * loadMomentsConfig().replyDelaySec * 2) * 1000,
+            fireAt: Date.now() + loadMomentsConfig().replyDelaySec * (0.85 + Math.random() * 0.3) * 1000,
             triggeringCommentIds: visibleTriggeringComments.map(c => c.id),
         });
     }
@@ -1202,7 +1155,7 @@ function triggerNpcReplyIfNeeded(
         type: "npc_reply",
         postId: post.id,
         characterId: post.authorId,
-        fireAt: Date.now() + (loadMomentsConfig().replyDelaySec + Math.random() * loadMomentsConfig().replyDelaySec * 2) * 1000,
+        fireAt: Date.now() + loadMomentsConfig().replyDelaySec * (0.85 + Math.random() * 0.3) * 1000,
         triggeringCommentIds: [newComment.id],
         targetNpcName,
     });
@@ -1510,7 +1463,10 @@ function dispatchMomentsUpdated(): void {
 function startReactionPoll() {
     if (cancelReactionPoll) return;
     pollPendingReactions();                                   // fire immediately on start
-    cancelReactionPoll = bgSetInterval(pollPendingReactions, 30000);
+    // The minimum configurable gap is five seconds. A one-second foreground
+    // heartbeat prevents several individually scheduled items becoming due
+    // between polls and appearing as one batch.
+    cancelReactionPoll = bgSetInterval(pollPendingReactions, 1000);
 }
 
 function stopReactionPoll() {
@@ -1537,6 +1493,71 @@ function pollPendingReactions() {
     }
 }
 
+function momentCommentAuthorName(comment: MomentComment, chars: Character[]): string {
+    if (comment.authorType === "user") return resolveMomentUserIdentity(comment)?.name ?? "";
+    if (comment.authorType === "npc") return comment.authorName || "";
+    return chars.find(character => character.id === comment.authorId)?.name || "";
+}
+
+function applyNpcReactionItem(post: MomentPost, item: PendingMomentReactionItem, chars: Character[]): boolean {
+    if (item.kind === "like") {
+        const posts = loadMomentPosts();
+        const latestPost = posts.find(candidate => candidate.id === post.id);
+        if (!latestPost) return true;
+        const duplicate = latestPost.likes.some(like => item.actor.authorType === "character"
+            ? like.authorType === "character" && like.authorId === item.actor.authorId
+            : like.authorType === "npc"
+                && normalizeIdentityName(like.authorName || "") === normalizeIdentityName(item.actor.authorName || "")
+        );
+        if (!duplicate) {
+            latestPost.likes.push({ ...item.actor, createdAt: new Date().toISOString() });
+            saveMomentPosts(posts);
+            dispatchMomentsUpdated();
+        }
+        return true;
+    }
+
+    let replyToCommentId = item.replyToCommentId;
+    if (!replyToCommentId && item.replyToLookupName) {
+        const targetName = normalizeIdentityName(item.replyToLookupName);
+        const parent = [...loadMomentComments(post.id)].reverse().find(comment =>
+            normalizeIdentityName(momentCommentAuthorName(comment, chars)) === targetName
+        );
+        if (!parent) return false;
+        replyToCommentId = parent.id;
+    }
+
+    // A task can finish writing immediately before iOS suspends the page and
+    // removes the queue row. Treat the same generated item as idempotent when
+    // it is retried after resume, so a refresh never duplicates that comment.
+    const normalizedContent = item.content.replace(/\s+/g, " ").trim();
+    const duplicate = loadMomentComments(post.id).some(comment => {
+        const sameActor = item.actor.authorType === "character"
+            ? comment.authorType === "character" && comment.authorId === item.actor.authorId
+            : comment.authorType === "npc"
+                && normalizeIdentityName(comment.authorName || "") === normalizeIdentityName(item.actor.authorName || "")
+                && comment.authorId === item.actor.authorId;
+        return sameActor
+            && comment.content.replace(/\s+/g, " ").trim() === normalizedContent
+            && comment.replyToCommentId === replyToCommentId;
+    });
+    if (duplicate) return true;
+
+    const newComment = addMomentComment({
+        postId: post.id,
+        ...item.actor,
+        content: item.content,
+        replyToCommentId,
+        replyToAuthorId: item.replyToAuthorId,
+        replyToAuthorType: item.replyToAuthorType,
+        replyToAuthorName: item.replyToAuthorName,
+        replyToUserIdentityId: item.replyToUserIdentityId,
+    });
+    dispatchMomentsUpdated();
+    triggerCharacterReplyIfNeeded(post, [newComment]);
+    return true;
+}
+
 async function executeReactionTask(task: PendingReaction): Promise<boolean> {
     const chars = loadCharacters();
     const posts = loadMomentPosts();
@@ -1551,7 +1572,36 @@ async function executeReactionTask(task: PendingReaction): Promise<boolean> {
             if (!character) return true;
             const completed = await generateNPCReactionsViaLLM(post, character);
             if (isUserPost) sendBrowserNotification("朋友圈", { body: "有新的NPC互动" });
+            if (completed && typeof window !== "undefined") {
+                window.setTimeout(pollPendingReactions, 0);
+            }
             return completed;
+        }
+        case "npc_reaction_item": {
+            if (!task.reactionItem) return true;
+            return applyNpcReactionItem(post, task.reactionItem, chars);
+        }
+        case "character_reaction": {
+            const character = chars.find(c => c.id === task.characterId);
+            if (!character) return true;
+            let didLike = false;
+            if (task.shouldLike) {
+                const alreadyLiked = post.likes.some(like =>
+                    like.authorType === "character" && like.authorId === character.id
+                );
+                if (!alreadyLiked) didLike = toggleMomentLike(post.id, "character", character.id);
+            }
+            const didComment = task.shouldComment
+                ? await generateAIComment(post, character)
+                : false;
+            if (task.shouldComment && !didComment) return false;
+            if (isUserPost && didComment) {
+                sendBrowserNotification("朋友圈", { body: `${character.name} 评论了你的动态` });
+            } else if (isUserPost && didLike) {
+                sendBrowserNotification("朋友圈", { body: `${character.name} 赞了你的朋友圈` });
+            }
+            if (didLike) dispatchMomentsUpdated();
+            return true;
         }
         case "ai_comment": {
             const character = chars.find(c => c.id === task.characterId);

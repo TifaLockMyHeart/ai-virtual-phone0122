@@ -40,6 +40,7 @@ type ActiveMomentComposer = {
         authorId: string;
         authorType: "user" | "character" | "npc";
         userIdentityId?: string;
+        authorName?: string;
         name: string;
     };
 };
@@ -240,6 +241,7 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
                 authorId: comment.authorId,
                 authorType: comment.authorType,
                 userIdentityId: comment.userIdentityId,
+                authorName: comment.authorName,
                 name: replyName,
             },
         });
@@ -259,6 +261,9 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
             replyToCommentId: target.replyTo?.commentId,
             replyToAuthorId: target.replyTo?.authorId,
             replyToAuthorType: target.replyTo?.authorType,
+            replyToAuthorName: target.replyTo?.authorType === "npc"
+                ? (target.replyTo.authorName || target.replyTo.name)
+                : undefined,
             replyToUserIdentityId: target.replyTo?.userIdentityId,
         });
 

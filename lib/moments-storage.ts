@@ -286,9 +286,10 @@ export function getOrCreateSchedule(characterId: string): AIMomentSchedule {
     const schedules = loadAIMomentSchedule();
     let entry = schedules.find(s => s.characterId === characterId);
     if (!entry) {
-        // First time: set nextPostAfter to a random time based on config
+        // First time follows the same configured min/max range as every later post.
         const cfg = loadMomentsConfig();
-        const delayMs = (cfg.postIntervalMinHours * 0.02 + Math.random() * cfg.postIntervalMinHours * 0.08) * 60 * 60 * 1000;
+        const range = Math.max(0, cfg.postIntervalMaxHours - cfg.postIntervalMinHours);
+        const delayMs = (cfg.postIntervalMinHours + Math.random() * range) * 60 * 60 * 1000;
         entry = {
             characterId,
             lastPostTime: 0,

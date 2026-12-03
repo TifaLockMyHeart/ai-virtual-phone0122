@@ -23,6 +23,7 @@ import { loadMomentsConfig, saveMomentsConfig, DEFAULT_MOMENTS_CONFIG, type Mome
 import { loadChatContacts } from "@/lib/chat-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import { triggerImmediatePost } from "@/lib/moments-engine";
+import { reschedulePendingMomentTasks } from "@/lib/moments-reaction-scheduler";
 import type { Character } from "@/lib/character-types";
 import { requestNotificationPermission } from "@/lib/browser-notification";
 import { disableOfflinePush, enableOfflinePush, getOfflinePushState, isShellEnvironment, loadPushQuietHours, savePushQuietHours, sendTestOfflinePush, type OfflinePushState } from "@/lib/push-client";
@@ -859,6 +860,7 @@ function InlineMomentsSettings({ onBack }: { onBack: () => void }) {
         const next = { ...config, ...patch };
         setConfig(next);
         saveMomentsConfig(next);
+        reschedulePendingMomentTasks(config, next);
     };
 
     // 自动发帖角色开关：只拦调度发帖；评论/点赞/手动立即发帖不受影响
@@ -937,8 +939,8 @@ function InlineMomentsSettings({ onBack }: { onBack: () => void }) {
                     <ProfileSettingsSliderItem
                         icon={MessageSquare}
                         color={CONTENT_APP_ACCENTS.chat}
-                        label="首条评论延迟"
-                        desc="发布后第一条评论的等待时间"
+                        label="正式角色互动延迟"
+                        desc="正式角色对新动态首次互动的等待时间"
                         value={config.firstCommentDelaySec}
                         valueLabel={`${config.firstCommentDelaySec}秒`}
                         min={5}
@@ -949,8 +951,8 @@ function InlineMomentsSettings({ onBack }: { onBack: () => void }) {
                     <ProfileSettingsSliderItem
                         icon={MessageSquareDashed}
                         color={CONTENT_APP_ACCENTS.group_chat}
-                        label="后续评论间隔"
-                        desc="连续评论之间的等待时间"
+                        label="后续互动间隔"
+                        desc="正式角色与 NPC 互动逐条出现的间隔"
                         value={config.commentGapSec}
                         valueLabel={`${config.commentGapSec}秒`}
                         min={5}
@@ -965,7 +967,7 @@ function InlineMomentsSettings({ onBack }: { onBack: () => void }) {
                         icon={MessageSquare}
                         color={BINDING_ACCENTS.api}
                         label="评论概率"
-                        desc="角色看到动态后发表评论的概率"
+                        desc="正式角色看到动态后发表评论的独立概率"
                         value={Math.round(config.commentProb * 100)}
                         valueLabel={`${Math.round(config.commentProb * 100)}%`}
                         min={0}
@@ -977,7 +979,7 @@ function InlineMomentsSettings({ onBack }: { onBack: () => void }) {
                         icon={ThumbsUp}
                         color={CONTENT_APP_ACCENTS.shopping}
                         label="点赞概率"
-                        desc="角色看到动态后点赞的概率"
+                        desc="正式角色看到动态后点赞的独立概率"
                         value={Math.round(config.likeProb * 100)}
                         valueLabel={`${Math.round(config.likeProb * 100)}%`}
                         min={0}
@@ -992,7 +994,7 @@ function InlineMomentsSettings({ onBack }: { onBack: () => void }) {
                         icon={Clock}
                         color={CONTENT_APP_ACCENTS.calendar}
                         label="NPC互动延迟"
-                        desc="NPC 对朋友圈产生互动的延迟"
+                        desc="临时 NPC 对角色朋友圈开始互动的延迟"
                         value={config.npcReactionDelayMin}
                         valueLabel={`${config.npcReactionDelayMin}分钟`}
                         min={1}

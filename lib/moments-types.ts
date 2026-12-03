@@ -53,11 +53,37 @@ export type AIMomentSchedule = {
 
 export type PendingReaction = {
     id: string;
-    type: "npc_reaction" | "ai_comment" | "character_reply" | "npc_reply";
+    type: "npc_reaction" | "npc_reaction_item" | "ai_comment" | "character_reaction" | "character_reply" | "npc_reply";
     postId: string;
     characterId: string;
     fireAt: number;                   // 触发时间戳 ms
     retryCount?: number;              // transient generation failures; persisted across refreshes
     triggeringCommentIds?: string[];   // character_reply 专用
     targetNpcName?: string;            // npc_reply 专用
+    shouldLike?: boolean;              // character_reaction 专用：点赞与评论独立抽样
+    shouldComment?: boolean;           // character_reaction 专用
+    reactionItem?: PendingMomentReactionItem; // npc_reaction_item 专用
 };
+
+export type PendingMomentReactionActor = {
+    authorType: "character" | "npc";
+    authorId: string;
+    authorName?: string;
+};
+
+export type PendingMomentReactionItem =
+    | {
+        kind: "like";
+        actor: PendingMomentReactionActor;
+    }
+    | {
+        kind: "comment";
+        actor: PendingMomentReactionActor;
+        content: string;
+        replyToCommentId?: string;
+        replyToLookupName?: string;
+        replyToAuthorId?: string;
+        replyToAuthorType?: "user" | "character" | "npc";
+        replyToAuthorName?: string;
+        replyToUserIdentityId?: string;
+    };
