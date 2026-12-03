@@ -341,6 +341,22 @@ export function removePendingReaction(taskId: string): void {
     savePendingReactions(tasks);
 }
 
+/**
+ * Keep a failed reaction task instead of silently discarding it. The delay is
+ * capped so a temporary API/model-format failure can recover after refresh,
+ * without hammering the configured endpoint every poll tick.
+ */
+export function deferPendingReaction(taskId: string): void {
+    const tasks = loadPendingReactions();
+    const task = tasks.find(item => item.id === taskId);
+    if (!task) return;
+    const retryCount = (task.retryCount ?? 0) + 1;
+    const delayMs = Math.min(30 * 60 * 1000, 60 * 1000 * 2 ** Math.min(retryCount - 1, 5));
+    task.retryCount = retryCount;
+    task.fireAt = Date.now() + delayMs;
+    savePendingReactions(tasks);
+}
+
 // ── Moments Interaction Config ──────────
 
 const MOMENTS_CONFIG_KEY = "ai_phone_moments_config_v1";

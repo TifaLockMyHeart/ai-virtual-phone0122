@@ -22,6 +22,7 @@ import {
     loadPendingReactions,
     addPendingReaction,
     removePendingReaction,
+    deferPendingReaction,
     loadMomentsConfig,
     updateMomentPost,
 } from "./moments-storage";
@@ -34,6 +35,7 @@ import {
     loadPresets,
     loadWorldBooks,
     loadRegexes,
+    loadUserIdentities,
     resolveUserIdentity,
 } from "./settings-storage";
 import type { PresetConfig, ApiConfig } from "./settings-types";
@@ -63,6 +65,7 @@ import {
     isMomentRealCharacterAllowedForPost,
     isMomentRealCharacterAllowedForViewer,
 } from "./character-world-storage";
+import { resolveCharacterIdentityRootId } from "./character-identity";
 
 // ── Constants ──
 
@@ -80,6 +83,7 @@ export function startMomentsService() {
     if (started) return;
     started = true;
     staggerOverduePosts();
+    repairMissingCharacterPostReactionTasks();
     startReactionPoll(); // unified poll handles both reactions AND scheduled posts
 }
 
@@ -402,6 +406,37 @@ function generateNPCReactions(
     });
 }
 
+/**
+ * Older builds could delete a reaction task after a transient LLM/protocol
+ * failure. Repair only recent, completely untouched character posts so a
+ * deployment fixes the already-visible empty posts without rewriting history.
+ */
+function repairMissingCharacterPostReactionTasks(): void {
+    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
+    const characterIds = new Set(loadCharacters().map(character => character.id));
+    const pendingPostIds = new Set(loadPendingReactions()
+        .filter(task => task.type === "npc_reaction")
+        .map(task => task.postId));
+    let offset = 0;
+
+    for (const post of loadMomentPosts()) {
+        if (post.authorType !== "character") continue;
+        const createdAt = Date.parse(post.createdAt);
+        if (!Number.isFinite(createdAt) || createdAt < cutoff) continue;
+        if (!characterIds.has(post.authorId) || pendingPostIds.has(post.id)) continue;
+        if (post.likes.length > 0 || loadMomentComments(post.id).length > 0) continue;
+
+        addPendingReaction({
+            type: "npc_reaction",
+            postId: post.id,
+            characterId: post.authorId,
+            fireAt: Date.now() + 5_000 + offset * 15_000,
+        });
+        pendingPostIds.add(post.id);
+        offset += 1;
+    }
+}
+
 /** Build the LLM messages for NPC reactions using full prompt assembly pipeline. */
 async function buildNPCReactionMessages(
     post: MomentPost,
@@ -416,6 +451,22 @@ async function buildNPCReactionMessages(
     const llmMessages = assemblePromptPayload(input);
 
     llmMessages.push(await buildMomentSnapshotMessage(post, character.id, apiConfig, "npc_reaction_post"));
+    // Do not rely solely on a preset entry: imported/older custom presets may
+    // not contain the tagged NPC-reaction instruction at all.
+    llmMessages.push({
+        role: "user",
+        content: [
+            "请为上面的朋友圈生成自然的朋友互动。至少生成一项点赞或评论，不要让两个区块同时为空。",
+            "严格只按以下协议输出：",
+            "[NPC点赞]",
+            "昵称之间用逗号分隔；没有点赞则留空",
+            "[/NPC点赞]",
+            "[NPC评论]",
+            "每行格式为：昵称: 评论内容；没有评论则留空",
+            "[/NPC评论]",
+        ].join("\n"),
+        _debugMeta: { marker: "npc_reaction_trigger" },
+    });
 
     return {
         messages: llmMessages,
@@ -455,17 +506,20 @@ async function callLLM(
 async function generateNPCReactionsViaLLM(
     post: MomentPost,
     character: Character,
-): Promise<void> {
+): Promise<boolean> {
     const result = await buildNPCReactionMessages(post, character);
-    if (!result) return;
+    if (!result) return false;
 
     const { messages, apiConfig, preset, regexes, appTags, userName } = result;
-    if (!apiConfig) return;
+    if (!apiConfig) return false;
 
     const responseText = await callLLM(apiConfig, preset, messages, `NPC-for-${character.name}`, regexes, appTags, userName);
-    if (!responseText) return;
+    if (!responseText) return false;
 
     const chars = loadCharacters();
+    const userIdentityNames = new Set(loadUserIdentities()
+        .map(identity => normalizeIdentityName(identity.name))
+        .filter(Boolean));
     const userDisplayName = post.authorType === "user"
         ? (resolveMomentUserIdentity(post)?.name ?? getUserName(character.id))
         : getUserName(character.id);
@@ -504,9 +558,18 @@ async function generateNPCReactionsViaLLM(
         })
     );
     const isGeneratedActorAllowed = (actor: ReturnType<typeof resolveGeneratedMomentActor>["actor"]): boolean => {
-        if (actor.authorType !== "character") return true;
+        if (actor.authorType !== "character") {
+            // A different USER account must never be persisted as a fabricated
+            // NPC merely because only the currently-bound identity was in the prompt.
+            return !userIdentityNames.has(normalizeIdentityName(actor.authorName));
+        }
         if (post.authorType === "character" && actor.authorId === post.authorId) {
             console.warn("[Moments] Skipping NPC-generated reaction by the post author character.");
+            return false;
+        }
+        if (post.authorType === "character"
+            && resolveCharacterIdentityRootId(actor.authorId, chars) === resolveCharacterIdentityRootId(post.authorId, chars)) {
+            console.warn("[Moments] Skipping public reaction by another account of the post author's real person.");
             return false;
         }
         return isMomentRealCharacterAllowedForPost(post, actor.authorId, character.id);
@@ -514,6 +577,12 @@ async function generateNPCReactionsViaLLM(
 
     // Parse NPC likes
     const likeMatch = responseText.match(/\[NPC点赞\]\s*([\s\S]*?)\s*\[\/NPC点赞\]/);
+    const commentMatch = responseText.match(/\[NPC评论\]\s*([\s\S]*?)\s*\[\/NPC评论\]/);
+    if (!likeMatch || !commentMatch) {
+        console.warn("[Moments] NPC reaction response missing required protocol blocks; will retry.");
+        return false;
+    }
+    let reactionsCreated = 0;
     if (likeMatch) {
         const likeNames = likeMatch[1].split(/[,，]/).map(n => n.trim()).filter(Boolean);
         const posts = loadMomentPosts();
@@ -527,13 +596,13 @@ async function generateNPCReactionsViaLLM(
                     ...actor,
                     createdAt: new Date().toISOString(),
                 });
+                reactionsCreated += 1;
             }
             saveMomentPosts(posts);
         }
     }
 
     // Parse NPC comments (supports "昵称: 内容" and "昵称 回复 被回复者: 内容")
-    const commentMatch = responseText.match(/\[NPC评论\]\s*([\s\S]*?)\s*\[\/NPC评论\]/);
     const commentBlock = commentMatch ? commentMatch[1] : "";
 
     const npcCommentsCreated: MomentComment[] = [];
@@ -643,6 +712,7 @@ async function generateNPCReactionsViaLLM(
                     ...replyTarget,
                 });
                 npcCommentsCreated.push(newComment);
+                reactionsCreated += 1;
                 npcNameToCommentId.set(name, newComment.id);
                 npcNameToCommentId.set(displayName, newComment.id);
                 if (actor.authorType === "character") characterReplyTargetNames.add(displayName);
@@ -688,6 +758,7 @@ async function generateNPCReactionsViaLLM(
                 ...replyFields,
             } as Parameters<typeof addMomentComment>[0]);
             npcCommentsCreated.push(newComment);
+            reactionsCreated += 1;
             npcNameToCommentId.set(name, newComment.id);
             npcNameToCommentId.set(displayName, newComment.id);
             if (actor.authorType === "character") characterReplyTargetNames.add(displayName);
@@ -700,6 +771,11 @@ async function generateNPCReactionsViaLLM(
     if (npcCommentsCreated.length > 0) {
         triggerCharacterReplyIfNeeded(post, npcCommentsCreated);
     }
+    if (reactionsCreated === 0) {
+        console.warn("[Moments] NPC reaction response contained no usable interactions; will retry.");
+        return false;
+    }
+    return true;
 }
 
 // ── AI Reactions (for user posts) ──
@@ -1452,31 +1528,34 @@ function pollPendingReactions() {
         if (task.fireAt > now || firingSet.has(task.id)) continue;
         firingSet.add(task.id);
         executeReactionTask(task)
-            .then(() => removePendingReaction(task.id))       // remove only on success
-            .catch(err => console.error("[Moments] Reaction task error, will retry:", err))
+            .then(completed => completed ? removePendingReaction(task.id) : deferPendingReaction(task.id))
+            .catch(err => {
+                console.error("[Moments] Reaction task error, will retry:", err);
+                deferPendingReaction(task.id);
+            })
             .finally(() => firingSet.delete(task.id));
     }
 }
 
-async function executeReactionTask(task: PendingReaction) {
+async function executeReactionTask(task: PendingReaction): Promise<boolean> {
     const chars = loadCharacters();
     const posts = loadMomentPosts();
     const post = posts.find(p => p.id === task.postId);
-    if (!post) return;
+    if (!post) return true;
 
     const isUserPost = post.authorType === "user";
 
     switch (task.type) {
         case "npc_reaction": {
             const character = chars.find(c => c.id === task.characterId);
-            if (!character) return;
-            await generateNPCReactionsViaLLM(post, character);
+            if (!character) return true;
+            const completed = await generateNPCReactionsViaLLM(post, character);
             if (isUserPost) sendBrowserNotification("朋友圈", { body: "有新的NPC互动" });
-            break;
+            return completed;
         }
         case "ai_comment": {
             const character = chars.find(c => c.id === task.characterId);
-            if (!character) return;
+            if (!character) return true;
             const likeProb = loadMomentsConfig().likeProb;
             let didLike = false;
             if (Math.random() < likeProb) {
@@ -1488,7 +1567,7 @@ async function executeReactionTask(task: PendingReaction) {
             } else if (isUserPost && didLike) {
                 sendBrowserNotification("朋友圈", { body: `${character.name} 赞了你的朋友圈` });
             }
-            break;
+            return true;
         }
         case "character_reply": {
             const allComments = loadMomentComments(post.id);
@@ -1496,25 +1575,26 @@ async function executeReactionTask(task: PendingReaction) {
                 ? allComments.filter(c => task.triggeringCommentIds!.includes(c.id))
                 : [];
             const visibleTriggeringComments = getVisibleMomentCommentsForCharacter(post, task.characterId, triggeringComments);
-            if (visibleTriggeringComments.length === 0) return;
+            if (visibleTriggeringComments.length === 0) return true;
             const replyChar = chars.find(c => c.id === task.characterId);
             const didReply = await triggerCharacterReply(post, task.characterId, visibleTriggeringComments);
             if (didReply) sendBrowserNotification("朋友圈", { body: `${replyChar?.name || "角色"} 回复了你的评论` });
-            break;
+            return true;
         }
         case "npc_reply": {
             const ownerChar = chars.find(c => c.id === task.characterId);
-            if (!ownerChar || !task.targetNpcName) return;
+            if (!ownerChar || !task.targetNpcName) return true;
             const allComments = loadMomentComments(post.id);
             const triggeringComment = task.triggeringCommentIds?.[0]
                 ? allComments.find(c => c.id === task.triggeringCommentIds![0])
                 : undefined;
-            if (!triggeringComment) return;
+            if (!triggeringComment) return true;
             const didReply = await generateTargetedNPCReply(post, ownerChar, triggeringComment, task.targetNpcName);
             if (didReply) sendBrowserNotification("朋友圈", { body: `${task.targetNpcName} 回复了你的评论` });
-            break;
+            return true;
         }
     }
+    return true;
 }
 
 // ── Preview Functions (for Debug Panel) ──

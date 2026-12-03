@@ -57,6 +57,7 @@ export type PendingReaction = {
     postId: string;
     characterId: string;
     fireAt: number;                   // 触发时间戳 ms
+    retryCount?: number;              // transient generation failures; persisted across refreshes
     triggeringCommentIds?: string[];   // character_reply 专用
     targetNpcName?: string;            // npc_reply 专用
 };
