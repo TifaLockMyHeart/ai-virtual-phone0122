@@ -492,6 +492,49 @@ function elapsedSinceLastUserMinutes(sessionId: string): number {
     return Math.max(1, Math.round((Date.now() - at) / 60_000));
 }
 
+function localDateKey(timestamp: number): string {
+    const date = new Date(timestamp);
+    return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+}
+
+/**
+ * Tell the model whether this is a short pause or a real time break. Chat
+ * history alone preserves message order but does not reliably make models
+ * respect yesterday/today boundaries, especially when timestamp awareness is
+ * disabled in the user's preset.
+ */
+function buildOnlinePresenceRuntimeContext(messages: ChatMessage[], now = Date.now()): string {
+    const canonical = messages.filter(message =>
+        !message.nonCanonTheater && (message.role === "user" || message.role === "assistant")
+    );
+    const lastUser = [...canonical].reverse().find(message => message.role === "user");
+    const lastMessage = canonical[canonical.length - 1];
+    const lastUserAt = lastUser ? Date.parse(lastUser.createdAt) : Number.NaN;
+    const lastMessageAt = lastMessage ? Date.parse(lastMessage.createdAt) : Number.NaN;
+    const userGapMinutes = Number.isFinite(lastUserAt)
+        ? Math.max(1, Math.round((now - lastUserAt) / 60_000))
+        : 0;
+    const conversationGapMinutes = Number.isFinite(lastMessageAt)
+        ? Math.max(1, Math.round((now - lastMessageAt) / 60_000))
+        : 0;
+    const crossedDay = Number.isFinite(lastUserAt) && localDateKey(lastUserAt) !== localDateKey(now);
+    const longGap = crossedDay || userGapMinutes >= 120;
+    const lastSpeaker = lastMessage?.role === "user" ? "USER" : lastMessage?.role === "assistant" ? "CHAR" : "无";
+
+    return [
+        "<online_presence_runtime_context>",
+        "这是一次由 CHAR 主动重新联系 USER 的机会，不是对历史最后一句的即时自动回复。CHAR 不知道 USER 是否上线，禁止提及上线、Float 或系统机制。",
+        `距 USER 最后一条真实消息约 ${userGapMinutes || "未知"} 分钟；距本会话最后一条消息约 ${conversationGapMinutes || "未知"} 分钟；最后发言方：${lastSpeaker}。`,
+        crossedDay
+            ? "时间关系：已经跨日。必须承认昨天/此前与今天之间存在断点；若引用旧话题，要以跨日后的重新开场来提，不能像上一句刚刚收到一样直接续答。"
+            : longGap
+                ? "时间关系：已经间隔较久。若引用旧话题，必须表现出中间确实过去了一段时间，不能无缝续接。"
+                : "时间关系：属于较短间隔。可以自然延续，但仍应像 CHAR 主动再次开口，而不是机械回答历史最后一句。",
+        "请结合人设与关系决定表达：可以埋怨 USER 之前问完就走、今天没来找，也可以关心、试探或另起新话题；不要照抄示例，必须符合当前 CHAR。",
+        "</online_presence_runtime_context>",
+    ].join("\n");
+}
+
 async function fireOnlineProactive(rule: OnlineProactiveRule, dueActiveElapsedMs: number): Promise<void> {
     const activeUserIdentityId = resolveUserIdentity()?.id;
     if (!activeUserIdentityId || activeUserIdentityId !== rule.userIdentityId) return;
@@ -508,6 +551,7 @@ async function fireOnlineProactive(rule: OnlineProactiveRule, dueActiveElapsedMs
         const rounds = await generateBackgroundCompletionRounds(session, latestMessages, {
             appTags: ["chat", "text", "online_presence_wake"],
             timedWakeElapsedMinutes: elapsedSinceLastUserMinutes(session.id),
+            proactiveRuntimeContext: buildOnlinePresenceRuntimeContext(latestMessages),
         });
         if (isBackgroundGenerationCancelled(session.id)) return;
         const latestPresence = touchOnlinePresence(activeUserIdentityId);

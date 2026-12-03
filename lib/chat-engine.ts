@@ -357,6 +357,8 @@ type ChatPromptBuildOptions = {
     followUpDelay?: number;
     timedWakeElapsedMinutes?: number;
     timedWakeIntent?: string;
+    /** Runtime-only causality note for an online-presence proactive opening. */
+    proactiveRuntimeContext?: string;
     periodCareContext?: string;
     appId?: string;
     appTags?: string[];
@@ -2005,6 +2007,15 @@ export async function buildChatPromptMessages(
         offlineSummaryTag: preset?.story_summary_tag?.trim() || "summary",
         nativeToolHistory: usesNativeActions,
     });
+    if (options?.proactiveRuntimeContext?.trim()) {
+        // Runtime trigger context must not depend on whether an imported/custom
+        // preset happens to contain the latest online-presence prompt entry.
+        llmMessages.push({
+            role: "system",
+            content: options.proactiveRuntimeContext.trim(),
+            _debugMeta: { marker: "online_presence_runtime_context" },
+        });
+    }
     if (promptProfile?.output === "plain_text") {
         llmMessages.push({
             role: "system",
