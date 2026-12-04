@@ -3516,11 +3516,11 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         return { ...msg, mediaData: updatedData };
     };
 
-    const sendRichMessage = (mediaType: ChatMessage["mediaType"], mediaData: ChatMessage["mediaData"], content: string = "", mediaUrl?: string): boolean => {
-        if (!ensureGroupSpeakPermission()) return false;
+    const sendRichMessage = (mediaType: ChatMessage["mediaType"], mediaData: ChatMessage["mediaData"], content: string = "", mediaUrl?: string): ChatMessage | null => {
+        if (!ensureGroupSpeakPermission()) return null;
         if (isGenerating) {
             showChatToast("请先等待对方回复");
-            return false;
+            return null;
         }
         cancelFollowUp(session.id);
 
@@ -3536,11 +3536,11 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             });
             setMessages(prev => [...prev, sysMsg]);
             setPendingGenerate(true);
-            return true;
+            return sysMsg;
         }
 
         const walletDebit = debitOutgoingMoneyMessage(mediaType, mediaData);
-        if (!walletDebit.ok) return false;
+        if (!walletDebit.ok) return null;
 
         const newMsg = pushChatMessage({
             sessionId: session.id,
@@ -3552,7 +3552,28 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         });
         setMessages(prev => [...prev, newMsg]);
         setPendingGenerate(true);
-        return true;
+        return newMsg;
+    };
+
+    const sendGeneratedPhoto = (
+        description: string,
+        referenceTargets: Array<{ type: "user" | "character"; id: string; label: string }>,
+    ) => {
+        const pendingData = createPendingChatGeneratedImageData({
+            label: description,
+            useReferenceImage: referenceTargets.length > 0,
+            imageReferenceTargets: referenceTargets,
+        }, description);
+        const message = sendRichMessage("image", pendingData);
+        if (!message) return;
+
+        setRichModal(null);
+        void generateAndApplyChatGeneratedImage(message, session.contactId)
+            .catch(error => {
+                console.warn("[ImageGeneration] Failed to generate user chat image:", error);
+                const reason = error instanceof Error ? error.message : String(error);
+                setImageGenerationFailure(previous => previous ?? reason);
+            });
     };
 
     const sendSystemInstruction = (content: string): boolean => {
@@ -3649,7 +3670,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             ...(recipient ? { recipientId: recipient.id, recipientName: recipient.name } : {}),
         });
         if (sent) showChatToast("礼物已送出");
-        return sent;
+        return Boolean(sent);
     };
 
     const triggerAIResponse = async () => {
@@ -6591,7 +6612,9 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             )}
             {richModal === "text_photo" && (
                 <TextPhotoModal
-                    onSend={(text) => { setRichModal(null); sendRichMessage("image", { label: text }); }}
+                    userIdentity={userIdentity}
+                    characters={loadCharacters()}
+                    onSend={sendGeneratedPhoto}
                     onClose={() => setRichModal(null)}
                 />
             )}

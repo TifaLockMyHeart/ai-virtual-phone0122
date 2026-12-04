@@ -214,6 +214,11 @@ export type ChatMessage = {
         fileName?: string;
         fileDuration?: number;
         useReferenceImage?: boolean; // AI photo tag: whether to send the character reference image to the generator
+        imageReferenceTargets?: Array<{
+            type: "user" | "character";
+            id: string;
+            label: string;
+        }>; // Explicit people selected for AI image generation; preserves USER/character identity across retries
         imageGenerationMediaRef?: string;
         imageGenerationPrompt?: string;
         imageGenerationUsedReference?: boolean;

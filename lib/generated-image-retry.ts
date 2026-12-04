@@ -3,6 +3,7 @@ import { syncChatGeneratedImagePromptText, updateChatMessage, type ChatMessage }
 import { generatedImageFilename, generateImageFromConfiguredApi } from "./image-generation-service";
 import { updateMomentPost } from "./moments-storage";
 import type { MomentPost } from "./moments-types";
+import { loadImageGenerationSettings } from "./settings-storage";
 
 function errorToMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -18,6 +19,22 @@ function dispatchChatMessagesUpdated(sessionId: string, message: ChatMessage): v
 function dispatchMomentsUpdated(): void {
     if (typeof window === "undefined") return;
     window.dispatchEvent(new CustomEvent("moments-updated"));
+}
+
+function resolveExplicitReferenceImages(
+    targets: Array<{ type: "user" | "character"; id: string; label: string }> | undefined,
+): Array<{ assetId: string; label?: string }> {
+    if (!Array.isArray(targets) || targets.length === 0) return [];
+    const settings = loadImageGenerationSettings();
+    return targets.map(target => {
+        const ref = target.type === "user"
+            ? settings.userReferences?.[target.id]
+            : settings.characterReferences?.[target.id];
+        if (!ref?.assetId) {
+            throw new Error(`${target.label || "有人物"}的锁脸图不存在，请在生图设置中重新上传。`);
+        }
+        return { assetId: ref.assetId, label: target.label };
+    });
 }
 
 export function createPendingChatGeneratedImageData(
@@ -73,10 +90,14 @@ export async function generateAndApplyChatGeneratedImage(
     }
 
     try {
+        const explicitReferenceImages = effectiveUseReference
+            ? resolveExplicitReferenceImages(message.mediaData?.imageReferenceTargets)
+            : [];
         const generated = await generateImageFromConfiguredApi({
             description,
             characterId,
             useReferenceImage: effectiveUseReference,
+            referenceImages: explicitReferenceImages.length > 0 ? explicitReferenceImages : undefined,
             signal: options?.signal,
         });
         if (!generated) throw new Error("生图配置未启用或不完整");

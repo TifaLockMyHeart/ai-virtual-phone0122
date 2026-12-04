@@ -3,6 +3,10 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { CallSttWarningDialog, hideCallSttWarningPermanently, isCallSttWarningHidden } from "./call-stt-warning-dialog";
 import { isAndroidBrowser } from "./voice-input-platform";
+import { loadImageGenerationSettings } from "@/lib/settings-storage";
+import type { Character } from "@/lib/character-types";
+import type { UserIdentity } from "@/components/settings/user-identity";
+import { ChatFallbackAvatar } from "./chat-fallback-avatar";
 
 // ── Photo Input Modal ─────────────────────────────
 
@@ -234,20 +238,79 @@ export function LocationInputModal({ onSend, onClose }: LocationInputModalProps)
 // ── Text Photo Modal ─────────────────────────────
 
 interface TextPhotoModalProps {
-    onSend: (text: string) => void;
+    userIdentity: UserIdentity | null;
+    characters: Character[];
+    onSend: (
+        text: string,
+        referenceTargets: Array<{ type: "user" | "character"; id: string; label: string }>,
+    ) => void;
     onClose: () => void;
 }
 
-export function TextPhotoModal({ onSend, onClose }: TextPhotoModalProps) {
+export function TextPhotoModal({ userIdentity, characters, onSend, onClose }: TextPhotoModalProps) {
     const [text, setText] = useState("");
+    const [settings] = useState(() => loadImageGenerationSettings());
+    const hasUserReference = Boolean(userIdentity && settings.userReferences?.[userIdentity.id]?.assetId);
+    const [useUserReference, setUseUserReference] = useState(hasUserReference);
+    const [selectedCharacterIds, setSelectedCharacterIds] = useState<Set<string>>(new Set());
+    const [showCharacters, setShowCharacters] = useState(false);
+    const [error, setError] = useState("");
+
+    const selectedNames = characters
+        .filter(character => selectedCharacterIds.has(character.id))
+        .map(character => character.name)
+        .join("、");
+
+    const toggleCharacter = (character: Character) => {
+        const hasReference = Boolean(settings.characterReferences?.[character.id]?.assetId);
+        if (!hasReference) return;
+        setSelectedCharacterIds(previous => {
+            const next = new Set(previous);
+            if (next.has(character.id)) {
+                next.delete(character.id);
+            } else {
+                const referenceCount = next.size + (useUserReference ? 1 : 0);
+                if (referenceCount >= 8) {
+                    setError("一次最多使用 8 张人物锁脸图。");
+                    return previous;
+                }
+                next.add(character.id);
+            }
+            setError("");
+            return next;
+        });
+    };
+
+    const submit = () => {
+        const description = text.trim();
+        if (!description) return;
+        if (!settings.enabled) {
+            setError("图像生成尚未启用，请先在设置中启用生图 API。");
+            return;
+        }
+        const referenceTargets: Array<{ type: "user" | "character"; id: string; label: string }> = [];
+        if (useUserReference && userIdentity) {
+            referenceTargets.push({ type: "user", id: userIdentity.id, label: userIdentity.name });
+        }
+        for (const character of characters) {
+            if (selectedCharacterIds.has(character.id)) {
+                referenceTargets.push({ type: "character", id: character.id, label: character.name });
+            }
+        }
+        if (settings.provider === "novelai" && referenceTargets.length > 0) {
+            setError("NovelAI 当前不支持人物锁脸图，请取消人物出镜或切换到 OpenAI 兼容引擎。");
+            return;
+        }
+        onSend(description, referenceTargets);
+    };
 
     return (
         <div className="modal-overlay" onClick={onClose}>
-            <div onClick={e => e.stopPropagation()} className="modal-dialog">
-                <div className="ts-16 font-semibold text-center text-[var(--c-text)]">文字图片</div>
+            <div onClick={e => e.stopPropagation()} className="modal-dialog max-h-[82vh] overflow-y-auto">
+                <div className="ts-16 font-semibold text-center text-[var(--c-text)]">AI 生成图片</div>
                 <div className="w-full h-[100px] rounded-xl flex items-center justify-center ui-placeholder-gradient">
                     <span className="ts-13 text-[var(--c-text)] opacity-60 px-4 text-center leading-relaxed">
-                        {text.trim() || "输入文字，生成图片"}
+                        {text.trim() || "描述画面、人物、动作、场景和摄影风格"}
                     </span>
                 </div>
                 <textarea
@@ -258,13 +321,82 @@ export function TextPhotoModal({ onSend, onClose }: TextPhotoModalProps) {
                     rows={3}
                     style={{ resize: "none" }}
                 />
+                <div className="w-full rounded-xl border border-[var(--c-border)] overflow-hidden">
+                    <div className="flex items-center justify-between gap-3 px-3 py-3">
+                        <div className="min-w-0">
+                            <div className="ts-13 font-medium text-[var(--c-text)]">我出镜</div>
+                            <div className="ts-11 text-[var(--c-text)] opacity-55 truncate">
+                                {hasUserReference ? `使用 ${userIdentity?.name || "当前账号"} 的 USER 锁脸图` : `${userIdentity?.name || "当前账号"} 尚未设置锁脸图`}
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            role="switch"
+                            aria-checked={useUserReference}
+                            className="ui-toggle shrink-0"
+                            data-ui="toggle"
+                            data-checked={useUserReference ? "" : undefined}
+                            disabled={!hasUserReference}
+                            onClick={() => {
+                                if (!useUserReference && selectedCharacterIds.size >= 8) {
+                                    setError("一次最多使用 8 张人物锁脸图。");
+                                    return;
+                                }
+                                setUseUserReference(previous => !previous);
+                                setError("");
+                            }}
+                        >
+                            <span className="ui-toggle-knob" />
+                        </button>
+                    </div>
+                    <button
+                        type="button"
+                        className="w-full flex items-center justify-between gap-3 px-3 py-3 border-t border-[var(--c-border)] text-left"
+                        onClick={() => setShowCharacters(previous => !previous)}
+                    >
+                        <span className="min-w-0">
+                            <span className="block ts-13 font-medium text-[var(--c-text)]">共同出镜角色</span>
+                            <span className="block ts-11 text-[var(--c-text)] opacity-55 truncate">{selectedNames || "可选择多个角色锁脸图"}</span>
+                        </span>
+                        <span className="ts-12 text-[var(--c-text)] opacity-60 shrink-0">{selectedCharacterIds.size} 人</span>
+                    </button>
+                    {showCharacters && (
+                        <div className="border-t border-[var(--c-border)] max-h-[220px] overflow-y-auto">
+                            {characters.length === 0 ? (
+                                <div className="px-3 py-4 ts-12 text-center text-[var(--c-text)] opacity-55">暂无角色</div>
+                            ) : characters.map(character => {
+                                const hasReference = Boolean(settings.characterReferences?.[character.id]?.assetId);
+                                const selected = selectedCharacterIds.has(character.id);
+                                return (
+                                    <button
+                                        type="button"
+                                        key={character.id}
+                                        disabled={!hasReference}
+                                        onClick={() => toggleCharacter(character)}
+                                        className="w-full flex items-center gap-3 px-3 py-2.5 border-b last:border-b-0 border-[var(--c-border)] text-left disabled:opacity-45"
+                                    >
+                                        <span className="w-9 h-9 rounded-full overflow-hidden shrink-0 bg-[var(--c-card)]">
+                                            {character.avatar ? <img src={character.avatar} alt="" className="w-full h-full object-cover" /> : <ChatFallbackAvatar />}
+                                        </span>
+                                        <span className="min-w-0 flex-1">
+                                            <span className="block ts-13 font-medium text-[var(--c-text)] truncate">{character.name}</span>
+                                            <span className="block ts-11 text-[var(--c-text)] opacity-55">{hasReference ? "已配置角色锁脸图" : "尚未配置锁脸图"}</span>
+                                        </span>
+                                        <span className="ts-14 text-[var(--c-text)]">{selected ? "✓" : ""}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+                {error && <div className="w-full ts-12 text-red-500">{error}</div>}
                 <div className="flex gap-3 w-full">
                     <button onClick={onClose} className="ui-btn ui-btn-ghost ui-btn-bordered-ghost flex-1">取消</button>
                     <button
-                        onClick={() => { if (text.trim()) onSend(text.trim()); }}
+                        onClick={submit}
                         disabled={!text.trim()}
                         className="ui-btn ui-btn-success flex-1"
-                    >发送</button>
+                    >生成并发送</button>
                 </div>
             </div>
         </div>
