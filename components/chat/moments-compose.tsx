@@ -31,6 +31,8 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
     const [showAiGenerator, setShowAiGenerator] = useState(false);
     const [aiPrompt, setAiPrompt] = useState("");
     const [useUserReference, setUseUserReference] = useState(true);
+    const [selectedReferenceCharacterIds, setSelectedReferenceCharacterIds] = useState<Set<string>>(new Set());
+    const [showReferenceCharacters, setShowReferenceCharacters] = useState(false);
     const [isGenerating, setIsGenerating] = useState(false);
     const [generationError, setGenerationError] = useState("");
     const [generatedPrompt, setGeneratedPrompt] = useState("");
@@ -56,8 +58,9 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const generationAbortRef = useRef<AbortController | null>(null);
 
+    const imageGenerationSettings = loadImageGenerationSettings();
     const currentUserReference = userIdentity
-        ? loadImageGenerationSettings().userReferences?.[userIdentity.id]
+        ? imageGenerationSettings.userReferences?.[userIdentity.id]
         : undefined;
     const hasUserReference = Boolean(currentUserReference?.assetId);
 
@@ -125,6 +128,26 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
         setUseUserReference(hasUserReference);
     };
 
+    const handleToggleReferenceCharacter = (characterId: string) => {
+        const hasReference = Boolean(imageGenerationSettings.characterReferences?.[characterId]?.assetId);
+        if (!hasReference || isGenerating) return;
+        setSelectedReferenceCharacterIds(prev => {
+            const next = new Set(prev);
+            if (next.has(characterId)) {
+                next.delete(characterId);
+                return next;
+            }
+            const total = next.size + (useUserReference ? 1 : 0);
+            if (total >= 8) {
+                setGenerationError("一次最多使用 8 张人物参考图。");
+                return prev;
+            }
+            next.add(characterId);
+            setGenerationError("");
+            return next;
+        });
+    };
+
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -187,9 +210,25 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
             setGenerationError("图像生成尚未启用，请先在设置中启用生图 API。");
             return;
         }
-        if (settings.provider === "novelai" && useUserReference) {
-            setGenerationError("NovelAI 当前不支持 USER 锁脸图，请关闭锁脸后生成或切换到 OpenAI 兼容引擎。");
+        const usesAnyReference = useUserReference || selectedReferenceCharacterIds.size > 0;
+        if (settings.provider === "novelai" && usesAnyReference) {
+            setGenerationError("NovelAI 当前不支持人物锁脸图，请关闭全部锁脸后生成或切换到 OpenAI 兼容引擎。");
             return;
+        }
+
+        const referenceImages: Array<{ assetId: string; label: string }> = [];
+        if (useUserReference) {
+            const ref = settings.userReferences?.[userIdentity.id];
+            if (ref?.assetId) referenceImages.push({ assetId: ref.assetId, label: userIdentity.name });
+        }
+        for (const characterId of selectedReferenceCharacterIds) {
+            const character = chars.find(item => item.id === characterId);
+            const ref = settings.characterReferences?.[characterId];
+            if (!character || !ref?.assetId) {
+                setGenerationError(`${character?.name || "有角色"}的锁脸图不存在，请重新选择。`);
+                return;
+            }
+            referenceImages.push({ assetId: ref.assetId, label: character.name });
         }
         if (useUserReference && !settings.userReferences?.[userIdentity.id]?.assetId) {
             setGenerationError(`${userIdentity.name} 尚未设置 USER 锁脸图。`);
@@ -205,7 +244,8 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
             const result = await generateImageFromConfiguredApi({
                 description,
                 userIdentityId: userIdentity.id,
-                useReferenceImage: useUserReference,
+                referenceImages,
+                useReferenceImage: referenceImages.length > 0,
                 signal: controller.signal,
             });
             if (!result) throw new Error("生图接口没有返回图片，请检查当前图像生成配置。");
@@ -388,10 +428,67 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
                                     data-ui="toggle"
                                     data-checked={useUserReference ? "" : undefined}
                                     disabled={!hasUserReference || isGenerating}
-                                    onClick={() => setUseUserReference(prev => !prev)}
+                                    onClick={() => {
+                                        if (!useUserReference && selectedReferenceCharacterIds.size >= 8) {
+                                            setGenerationError("一次最多使用 8 张人物参考图。");
+                                            return;
+                                        }
+                                        setUseUserReference(prev => !prev);
+                                        setGenerationError("");
+                                    }}
                                 >
                                     <span className="ui-toggle-knob" />
                                 </button>
+                            </div>
+                            <div className="compose-ai-cast">
+                                <button
+                                    type="button"
+                                    className="compose-ai-cast-trigger"
+                                    onClick={() => setShowReferenceCharacters(prev => !prev)}
+                                    disabled={isGenerating}
+                                >
+                                    <span>
+                                        共同出镜角色
+                                        <small>
+                                            {selectedReferenceCharacterIds.size > 0
+                                                ? Array.from(selectedReferenceCharacterIds)
+                                                    .map(id => chars.find(character => character.id === id)?.name)
+                                                    .filter(Boolean)
+                                                    .join("、")
+                                                : "可选择角色锁脸图"}
+                                        </small>
+                                    </span>
+                                    <span className="compose-ai-cast-count">{selectedReferenceCharacterIds.size} 人</span>
+                                </button>
+                                {showReferenceCharacters && (
+                                    <div className="compose-ai-cast-list">
+                                        {chars.length === 0 ? (
+                                            <span className="compose-ai-cast-empty">暂无角色</span>
+                                        ) : chars.map(character => {
+                                            const hasReference = Boolean(imageGenerationSettings.characterReferences?.[character.id]?.assetId);
+                                            const selected = selectedReferenceCharacterIds.has(character.id);
+                                            return (
+                                                <button
+                                                    type="button"
+                                                    key={character.id}
+                                                    className="compose-ai-cast-item"
+                                                    data-selected={selected ? "" : undefined}
+                                                    disabled={!hasReference || isGenerating}
+                                                    onClick={() => handleToggleReferenceCharacter(character.id)}
+                                                >
+                                                    <span className="compose-ai-cast-avatar">
+                                                        {character.avatar ? <img src={character.avatar} alt="" /> : <ChatFallbackAvatar />}
+                                                    </span>
+                                                    <span className="compose-ai-cast-copy">
+                                                        <strong>{character.name}</strong>
+                                                        <small>{hasReference ? "已配置角色锁脸图" : "尚未配置锁脸图"}</small>
+                                                    </span>
+                                                    <span className="compose-ai-cast-check">{selected ? "✓" : ""}</span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
                             </div>
                             {generationError && (
                                 <div className="compose-ai-error" role="alert">

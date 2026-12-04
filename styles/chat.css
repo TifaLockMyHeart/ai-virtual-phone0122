@@ -5947,6 +5947,53 @@
   color: var(--c-text);
   font-size: calc(10.5px*var(--app-text-scale,1));
 }
+.compose-ai-cast { display: flex; flex-direction: column; gap: 8px; }
+.compose-ai-cast-trigger {
+  width: 100%; border: 0.5px solid var(--c-card-border); border-radius: 9px;
+  background: var(--c-input); padding: 10px 11px; display: flex; align-items: center;
+  justify-content: space-between; gap: 10px; text-align: left; cursor: pointer;
+}
+.compose-ai-cast-trigger > span:first-child {
+  min-width: 0; display: flex; flex-direction: column; gap: 2px;
+  color: var(--c-text-title); font-size: calc(12px*var(--app-text-scale,1));
+}
+.compose-ai-cast-trigger small {
+  color: var(--c-text); font-size: calc(10.5px*var(--app-text-scale,1));
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.compose-ai-cast-count {
+  flex-shrink: 0; color: var(--c-icon-active, #07c160);
+  font-size: calc(11px*var(--app-text-scale,1)); font-weight: 600;
+}
+.compose-ai-cast-list {
+  max-height: 210px; overflow-y: auto; border: 0.5px solid var(--c-card-border);
+  border-radius: 9px; background: var(--c-page-body-bg);
+}
+.compose-ai-cast-item {
+  width: 100%; border: none; border-bottom: 0.5px solid var(--c-card-border);
+  background: transparent; padding: 9px 10px; display: flex; align-items: center;
+  gap: 9px; text-align: left; cursor: pointer;
+}
+.compose-ai-cast-item:last-child { border-bottom: none; }
+.compose-ai-cast-item[data-selected] { background: color-mix(in srgb, var(--c-icon-active, #07c160) 9%, transparent); }
+.compose-ai-cast-item:disabled { cursor: default; opacity: 0.48; }
+.compose-ai-cast-avatar {
+  width: 34px; height: 34px; flex-shrink: 0; overflow: hidden;
+  border-radius: 9px; background: var(--c-input);
+}
+.compose-ai-cast-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.compose-ai-cast-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.compose-ai-cast-copy strong {
+  color: var(--c-text-title); font-size: calc(11.5px*var(--app-text-scale,1)); font-weight: 600;
+}
+.compose-ai-cast-copy small, .compose-ai-cast-empty {
+  color: var(--c-text); font-size: calc(10px*var(--app-text-scale,1));
+}
+.compose-ai-cast-check {
+  width: 20px; flex-shrink: 0; color: var(--c-icon-active, #07c160);
+  font-size: calc(15px*var(--app-text-scale,1)); font-weight: 700; text-align: center;
+}
+.compose-ai-cast-empty { display: block; padding: 16px; text-align: center; }
 .compose-ai-error {
   display: flex;
   align-items: flex-start;
