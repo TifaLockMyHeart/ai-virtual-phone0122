@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  BookOpen,
   Check,
   ChevronLeft,
   Copy,
@@ -64,7 +65,7 @@ import { useAccount } from "@/lib/account-context";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
 import { resolveUserIdentity } from "@/lib/settings-storage";
-import type { BlackMarketDreamMode, BlackMarketOwnedTheater, BlackMarketRenderRule, BlackMarketSceneSession, BlackMarketState, BlackMarketTheaterProjectionEntry, BlackMarketTheaterTemplate } from "@/lib/black-market-types";
+import type { BlackMarketDreamControlMode, BlackMarketDreamViewingMode, BlackMarketOwnedTheater, BlackMarketRenderRule, BlackMarketSceneInputKind, BlackMarketSceneSession, BlackMarketState, BlackMarketTheaterProjectionEntry, BlackMarketTheaterTemplate } from "@/lib/black-market-types";
 import { IFRAME_ERROR_CAPTURE_SCRIPT } from "@/lib/qa-iframe-error-bridge";
 
 type BlackMarketAppProps = {
@@ -81,7 +82,7 @@ type BlackMarketDeleteTarget =
   | { kind: "owned"; localId: string }
   | { kind: "published"; templateId: string };
 type BlackMarketExternalCanvasRequest = "start" | "resume" | null;
-type BlackMarketSceneConfirmAction = "return" | "archive" | "restart" | "summary";
+type BlackMarketSceneConfirmAction = "return" | "archive" | "restart" | "finish_local" | "summary" | "discard";
 type BlackMarketNotice = {
   id: number;
   tone: "success" | "error" | "info";
@@ -932,12 +933,14 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
   const [previewNonce, setPreviewNonce] = useState(0);
   const [launchOwnedId, setLaunchOwnedId] = useState<string | null>(null);
   const [launchCharacterId, setLaunchCharacterId] = useState("");
-  const [launchDreamMode, setLaunchDreamMode] = useState<BlackMarketDreamMode>("shared");
+  const [launchDreamViewingMode, setLaunchDreamViewingMode] = useState<BlackMarketDreamViewingMode>("private");
+  const [launchDreamControlMode, setLaunchDreamControlMode] = useState<BlackMarketDreamControlMode>("autonomous");
   const [activeScene, setActiveScene] = useState<BlackMarketSceneSession | null>(null);
   const [externalCanvasAllowed, setExternalCanvasAllowed] = useState(false);
   const [externalCanvasRequest, setExternalCanvasRequest] = useState<BlackMarketExternalCanvasRequest>(null);
   const [sceneConfirmAction, setSceneConfirmAction] = useState<BlackMarketSceneConfirmAction | null>(null);
   const [sceneInput, setSceneInput] = useState("");
+  const [sceneInputKind, setSceneInputKind] = useState<Exclude<BlackMarketSceneInputKind, "autonomous">>("director");
   const [editingSceneMessageId, setEditingSceneMessageId] = useState<string | null>(null);
   const [sceneBusy, setSceneBusy] = useState<BlackMarketSceneBusy>(null);
   const [studioTestUserMessage, setStudioTestUserMessage] = useState(BLACK_MARKET_STUDIO_TEST_USER_SAMPLE);
@@ -1000,7 +1003,7 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
     return loadBlackMarketSceneSessions().find(session =>
       session.localTheaterId === launchOwnedTheater.localId
       && session.characterId === launchCharacterId
-      && session.userIdentityId === (resolveUserIdentity(launchCharacterId, "shopping")?.id || resolveUserIdentity(launchCharacterId, "chat")?.id || "default_user")
+      && session.userIdentityId === (resolveUserIdentity(launchCharacterId, "black_market_theater")?.id || resolveUserIdentity(launchCharacterId, "chat")?.id || "default_user")
       && session.status === "active"
     ) ?? null;
   }, [launchCharacterId, launchOwnedTheater, state]);
@@ -1170,7 +1173,7 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
 
   function resolveSceneUserName(character?: Character | null): string {
     if (!character) return "用户";
-    return resolveUserIdentity(character.id, "shopping")?.name?.trim()
+    return resolveUserIdentity(character.id, "black_market_theater")?.name?.trim()
       || resolveUserIdentity(character.id, "chat")?.name?.trim()
       || "用户";
   }
@@ -1204,11 +1207,13 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
     const existing = loadBlackMarketSceneSessions().find(session =>
       session.localTheaterId === item.localId
       && session.status === "active"
-      && session.userIdentityId === (resolveUserIdentity(session.characterId, "shopping")?.id || resolveUserIdentity(session.characterId, "chat")?.id || "default_user")
+      && session.userIdentityId === (resolveUserIdentity(session.characterId, "black_market_theater")?.id || resolveUserIdentity(session.characterId, "chat")?.id || "default_user")
     );
     setLaunchOwnedId(item.localId);
     setLaunchCharacterId(existing?.characterId || characters[0]?.id || "");
-    setLaunchDreamMode(existing?.dreamMode || "shared");
+    setLaunchDreamViewingMode(existing?.dreamViewingMode ?? (existing?.dreamMode === "shared" ? "shared" : "private"));
+    setLaunchDreamControlMode(existing?.dreamControlMode ?? (existing?.dreamMode === "private_autonomous" ? "autonomous" : "directed"));
+    setSceneInputKind("director");
     setExternalCanvasAllowed(false);
     setExternalCanvasRequest(null);
     setActiveScene(null);
@@ -1256,19 +1261,38 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
         danger: true,
       };
     }
+    if (action === "finish_local") {
+      return {
+        code: "LOCAL_SIDE_STORY",
+        title: "仅保存为番外？",
+        body: "将生成一份黑市番外存档并结束本次梦境。",
+        hint: "不会写入主线短期记忆，不会改变关系数值，也不会触发自动总结。",
+        confirmLabel: "保存番外",
+      };
+    }
+    if (action === "discard") {
+      return {
+        code: "DISCARD_SCENE",
+        title: "彻底丢弃？",
+        body: "将删除本次小剧场会话，当前梦境不会留下任何存档或主线余波。",
+        hint: "此操作不可撤销。",
+        confirmLabel: "确认丢弃",
+        danger: true,
+      };
+    }
     return {
-      code: "WRITE_MEMORY",
-      title: "结束并写入记忆？",
-      body: "将根据当前小剧场记录生成总结，并写入该角色的短期记忆。",
-      hint: "写入后该小剧场会标记为已结束。",
-      confirmLabel: "确认写入",
+      code: "MAINLINE_AFTEREFFECT",
+      title: "写入主线余波？",
+      body: "将总结这场梦，并把符合知识边界的醒后余波写入主线。",
+      hint: "私人观看时角色只记得自己做过梦，现实中的你不会凭空知情。",
+      confirmLabel: "写入余波",
     };
   }
 
   function requestSceneConfirm(action: BlackMarketSceneConfirmAction): void {
     if (!activeScene) return;
     if (action === "restart" && (sceneBusy || activeScene.status === "ended")) return;
-    if (action === "summary" && (sceneBusy || activeScene.status === "ended" || activeScene.messages.length === 0)) return;
+    if ((action === "summary" || action === "finish_local") && (sceneBusy || activeScene.status === "ended" || activeScene.messages.length === 0)) return;
     setSceneConfirmAction(action);
   }
 
@@ -1278,7 +1302,7 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
 
   function confirmSceneAction(): void {
     const action = sceneConfirmAction;
-    if (!action) return;
+    if (!action || !activeScene) return;
     setSceneConfirmAction(null);
     if (action === "return" || action === "archive") {
       closeSceneLayer();
@@ -1288,7 +1312,14 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
       handleSceneRestart();
       return;
     }
-    void handleSceneSummary();
+    if (action === "discard") {
+      const result = discardBlackMarketSceneSession(activeScene.id);
+      setState(result.state);
+      closeSceneLayer();
+      showNotice("success", "本次小剧场已彻底丢弃");
+      return;
+    }
+    void handleSceneSummary(action === "summary");
   }
 
   function expandForScene(text: string): string {
@@ -1313,8 +1344,9 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
       characterId: launchCharacter.id,
       characterName: launchCharacter.name,
       userName: resolveSceneUserName(launchCharacter),
-      userIdentityId: resolveUserIdentity(launchCharacter.id, "shopping")?.id || resolveUserIdentity(launchCharacter.id, "chat")?.id || "default_user",
-      dreamMode: launchOwnedTheater.remoteTemplateId === "builtin_ophira_tape" ? launchDreamMode : undefined,
+      userIdentityId: resolveUserIdentity(launchCharacter.id, "black_market_theater")?.id || resolveUserIdentity(launchCharacter.id, "chat")?.id || "default_user",
+      dreamViewingMode: launchOwnedTheater.remoteTemplateId === "builtin_ophira_tape" ? launchDreamViewingMode : undefined,
+      dreamControlMode: launchOwnedTheater.remoteTemplateId === "builtin_ophira_tape" ? launchDreamControlMode : undefined,
     });
     setState(result.state);
     if (!result.ok || !result.session) {
@@ -1366,11 +1398,13 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
     showNotice("info", "编辑后发送，将重写这条后面的剧情。");
   }
 
-  async function requestSceneReply(submittedSessionId: string, content: string): Promise<void> {
+  async function requestSceneReply(submittedSessionId: string, content: string, inputKind?: BlackMarketSceneInputKind): Promise<void> {
     setSceneBusy("reply");
     setSceneInput("");
     try {
-      const result = await generateBlackMarketSceneReply(submittedSessionId, content);
+      const result = await generateBlackMarketSceneReply(submittedSessionId, content, inputKind === "autonomous"
+        ? { autonomous: true }
+        : { inputKind });
       setActiveScene(result.session);
     } catch (err) {
       showNotice("error", err instanceof Error ? err.message : "剧情生成失败");
@@ -1397,18 +1431,21 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
       const updated = updateBlackMarketSceneMessageAndTrimAfter(submittedSessionId, editingId, content);
       if (updated) setActiveScene(updated);
       setEditingSceneMessageId(null);
-      await requestSceneReply(submittedSessionId, content);
+      await requestSceneReply(submittedSessionId, content, target.inputKind === "director" ? "director" : "scene");
       return;
     }
 
-    const withUser = appendBlackMarketSceneMessage(submittedSessionId, "user", content);
+    const effectiveInputKind = activeScene.dreamControlMode === "directed"
+      ? activeScene.dreamViewingMode === "private" ? "director" : sceneInputKind
+      : "scene";
+    const withUser = appendBlackMarketSceneMessage(submittedSessionId, "user", content, effectiveInputKind);
     if (withUser) setActiveScene(withUser);
     setEditingSceneMessageId(null);
-    await requestSceneReply(submittedSessionId, content);
+    await requestSceneReply(submittedSessionId, content, effectiveInputKind);
   }
 
   async function handleAutonomousDreamAdvance(): Promise<void> {
-    if (!activeScene || activeScene.status !== "active" || activeScene.dreamMode !== "private_autonomous" || sceneBusy) return;
+    if (!activeScene || activeScene.status !== "active" || activeScene.dreamControlMode !== "autonomous" || sceneBusy) return;
     setSceneBusy("reply");
     try {
       const result = await generateBlackMarketSceneReply(activeScene.id, "", { autonomous: true });
@@ -1432,7 +1469,7 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
     const trimmed = trimBlackMarketSceneMessagesFrom(activeScene.id, message.id);
     if (trimmed) setActiveScene(trimmed);
     setEditingSceneMessageId(null);
-    await requestSceneReply(activeScene.id, previousUser.content);
+    await requestSceneReply(activeScene.id, previousUser.content, previousUser.inputKind || "scene");
   }
 
   async function retrySceneFromUserMessage(message: BlackMarketSceneSession["messages"][number]): Promise<void> {
@@ -1442,16 +1479,16 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
     const trimmed = updateBlackMarketSceneMessageAndTrimAfter(activeScene.id, message.id, message.content);
     if (trimmed) setActiveScene(trimmed);
     setEditingSceneMessageId(null);
-    await requestSceneReply(activeScene.id, message.content);
+    await requestSceneReply(activeScene.id, message.content, message.inputKind || "scene");
   }
 
-  async function handleSceneSummary(): Promise<void> {
+  async function handleSceneSummary(writeToMainline: boolean): Promise<void> {
     if (!activeScene || sceneBusy) return;
     setSceneBusy("summary");
     try {
-      const result = await summarizeAndRecordBlackMarketScene(activeScene.id);
+      const result = await summarizeAndRecordBlackMarketScene(activeScene.id, { writeToMainline });
       setActiveScene(result.session);
-      showNotice("success", "小剧场总结已写入短期记忆");
+      showNotice("success", writeToMainline ? "梦境余波已写入主线" : "已仅保存为黑市番外");
     } catch (err) {
       showNotice("error", err instanceof Error ? err.message : "记忆总结失败");
     } finally {
@@ -1469,6 +1506,8 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
       characterName: previous.characterName,
       userName: previous.userName,
       userIdentityId: previous.userIdentityId,
+      dreamViewingMode: previous.dreamViewingMode,
+      dreamControlMode: previous.dreamControlMode,
       dreamMode: previous.dreamMode,
     });
     setState(result.state || discarded.state);
@@ -2033,7 +2072,7 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
     return (
       <article key={entry.id} className="cp-black-market-record-card">
         <div className="cp-black-market-record-main">
-          <span>THEATER MEMORY</span>
+          <span>{entry.mainline ? "MAINLINE AFTEREFFECT" : "SIDE STORY ARCHIVE"}</span>
           <strong>{entry.theaterTitle || "未命名小剧场"}</strong>
           <p>{entry.content}</p>
           <div className="cp-black-market-record-meta">
@@ -2740,16 +2779,24 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
                   </div>
                   <button type="button" onClick={closeSceneLayer}>关闭</button>
                 </div>
-                <p className="cp-black-market-modal-copy">选择一个角色进入独立小剧场。剧情过程不会写入普通聊天，结束后可选择总结进短期记忆。</p>
+                <p className="cp-black-market-modal-copy">选择一个角色进入独立小剧场。剧情不会写入普通聊天，结束时再决定只存番外还是写入主线余波。</p>
                 {launchOwnedTheater.remoteTemplateId === "builtin_ophira_tape" ? (
-                  <label className="cp-black-market-modal-copy">
-                    梦境模式：
-                    <select value={launchDreamMode} onChange={event => setLaunchDreamMode(event.target.value as BlackMarketDreamMode)}>
-                      <option value="shared">共享投影（原模式）</option>
-                      <option value="private_directed">私人梦境（我导演，现实中的我不知情）</option>
-                      <option value="private_autonomous">自主梦境（角色自己做梦）</option>
-                    </select>
-                  </label>
+                  <div className="cp-black-market-modal-copy">
+                    <label>
+                      谁在观看：
+                      <select value={launchDreamViewingMode} onChange={event => setLaunchDreamViewingMode(event.target.value as BlackMarketDreamViewingMode)}>
+                        <option value="private">私人回放（屏幕外的我纯观看）</option>
+                        <option value="shared">共享投影（我和角色一起看）</option>
+                      </select>
+                    </label>
+                    <label>
+                      谁控制梦：
+                      <select value={launchDreamControlMode} onChange={event => setLaunchDreamControlMode(event.target.value as BlackMarketDreamControlMode)}>
+                        <option value="autonomous">角色自主做梦（随机生成）</option>
+                        <option value="directed">我来导演（指定主题和推进）</option>
+                      </select>
+                    </label>
+                  </div>
                 ) : null}
                 <div className="cp-black-market-character-grid">
                   {characters.length === 0 ? (
@@ -2802,11 +2849,27 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
                     </button>
                     <button
                       type="button"
-                      aria-label="结束并写入记忆"
+                      aria-label="仅保存为番外"
+                      disabled={activeScene.status === "ended" || sceneBusy !== null || activeScene.messages.length === 0}
+                      onClick={() => requestSceneConfirm("finish_local")}
+                    >
+                      <BookOpen size={18} strokeWidth={2.35} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="写入主线余波"
                       disabled={activeScene.status === "ended" || sceneBusy !== null || activeScene.messages.length === 0}
                       onClick={() => requestSceneConfirm("summary")}
                     >
                       <FileText size={18} strokeWidth={2.35} className={sceneBusy === "summary" ? "cp-spin" : ""} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="彻底丢弃本次小剧场"
+                      disabled={activeScene.status === "ended" || sceneBusy !== null}
+                      onClick={() => requestSceneConfirm("discard")}
+                    >
+                      <Trash2 size={18} strokeWidth={2.35} />
                     </button>
                   </div>
                 </div>
@@ -2822,9 +2885,9 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
                     collapsible
                   />
                   <div className="cp-black-market-scene-log">
-                    {activeScene.messages.length === 0 ? (
-                      <p className="cp-black-market-scene-empty">开场已载入。输入第一句话或行动，让角色接住这段剧情。</p>
-                    ) : activeScene.messages.map(message => {
+                    {activeScene.messages.filter(message => message.inputKind !== "autonomous").length === 0 ? (
+                      <p className="cp-black-market-scene-empty">开场已载入。按当前模式开始这场梦。</p>
+                    ) : activeScene.messages.filter(message => message.inputKind !== "autonomous").map(message => {
                       const isLastMessage = activeScene.messages[activeScene.messages.length - 1]?.id === message.id;
                       const canMutateScene = activeScene.status === "active" && sceneBusy === null;
                       const canRetryAssistant = canMutateScene && message.role === "assistant";
@@ -2832,7 +2895,7 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
                       return (
                         <article key={message.id} className={`cp-black-market-scene-message is-${message.role}`}>
                           <div className="cp-black-market-scene-message-head">
-                            <span>{message.role === "assistant" ? activeScene.characterName : activeScene.userName}</span>
+                            <span>{message.role === "assistant" ? activeScene.characterName : message.inputKind === "director" ? "幕后导演" : activeScene.userName}</span>
                             <span className="cp-black-market-scene-message-actions" aria-label="消息操作">
                               <button
                                 type="button"
@@ -2905,7 +2968,7 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
                     </div>
                   ) : null}
                 </div>
-                {activeScene.status === "active" && activeScene.dreamMode === "private_autonomous" ? (
+                {activeScene.status === "active" && activeScene.dreamControlMode === "autonomous" && activeScene.dreamViewingMode !== "shared" ? (
                   <div className="cp-black-market-scene-input-wrap">
                     <button type="button" className="is-primary" disabled={sceneBusy !== null} onClick={() => void handleAutonomousDreamAdvance()}>
                       {sceneBusy === "reply" ? "梦境流动中" : activeScene.messages.length ? "继续梦境" : "让TA开始做梦"}
@@ -2913,6 +2976,18 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
                   </div>
                 ) : activeScene.status === "active" ? (
                   <div className="cp-black-market-scene-input-wrap">
+                    {activeScene.dreamControlMode === "autonomous" ? (
+                      <button type="button" className="is-primary" disabled={sceneBusy !== null} onClick={() => void handleAutonomousDreamAdvance()}>
+                        {sceneBusy === "reply" ? "梦境流动中" : activeScene.messages.length ? "继续梦境" : "让TA开始做梦"}
+                      </button>
+                    ) : null}
+                    {activeScene.dreamControlMode === "directed" && activeScene.dreamViewingMode === "shared" ? (
+                      <div className="cp-black-market-scene-editing">
+                        <span>本次输入：</span>
+                        <button type="button" className={sceneInputKind === "scene" ? "is-primary" : ""} onClick={() => setSceneInputKind("scene")}>现场发言 / 行动</button>
+                        <button type="button" className={sceneInputKind === "director" ? "is-primary" : ""} onClick={() => setSceneInputKind("director")}>幕后导演指令</button>
+                      </div>
+                    ) : null}
                     {editingSceneMessageId ? (
                       <div className="cp-black-market-scene-editing">
                         <span>正在编辑历史行动</span>
@@ -2932,7 +3007,13 @@ export function BlackMarketApp({ onClose, autoOpenLocalId }: BlackMarketAppProps
                         value={sceneInput}
                         onChange={event => setSceneInput(event.target.value)}
                         rows={3}
-                        placeholder={editingSceneMessageId ? "修改后发送，将重写后续剧情..." : "输入你的行动、台词或选择..."}
+                        placeholder={editingSceneMessageId
+                          ? "修改后发送，将重写后续剧情..."
+                          : activeScene.dreamControlMode === "autonomous"
+                            ? "可选：输入共享观看现场的发言或行动..."
+                            : sceneInputKind === "director"
+                              ? "输入幕后指令：主题、镜头或梦境推进方向..."
+                              : "输入共享观看现场的发言或行动..."}
                         disabled={sceneBusy !== null}
                       />
                       <button type="button" className="is-primary" disabled={!sceneInput.trim() || sceneBusy !== null} onClick={() => void handleSceneSubmit()}>

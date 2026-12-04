@@ -9,9 +9,12 @@ import type {
   BlackMarketRenderRule,
   BlackMarketSceneMessage,
   BlackMarketSceneSession,
+  BlackMarketSceneInputKind,
   BlackMarketState,
   BlackMarketTheaterProjectionEntry,
   BlackMarketDreamMode,
+  BlackMarketDreamViewingMode,
+  BlackMarketDreamControlMode,
   BlackMarketTheaterRarity,
   BlackMarketTheaterSource,
   BlackMarketTheaterStatus,
@@ -189,7 +192,25 @@ function normalizeSceneMessage(value: unknown): BlackMarketSceneMessage | null {
     role: record.role === "assistant" ? "assistant" : "user",
     content,
     createdAt: cleanText(record.createdAt, 80) || new Date().toISOString(),
+    inputKind: record.inputKind === "director" || record.inputKind === "autonomous" ? record.inputKind : record.inputKind === "scene" ? "scene" : undefined,
   };
+}
+
+function normalizeDreamAxes(record: Record<string, unknown>): {
+  dreamViewingMode?: BlackMarketDreamViewingMode;
+  dreamControlMode?: BlackMarketDreamControlMode;
+  dreamMode?: BlackMarketDreamMode;
+} {
+  const dreamMode = record.dreamMode === "private_directed" || record.dreamMode === "private_autonomous"
+    ? record.dreamMode
+    : record.dreamMode === "shared" ? "shared" : undefined;
+  const dreamViewingMode = record.dreamViewingMode === "private" || record.dreamViewingMode === "shared"
+    ? record.dreamViewingMode
+    : dreamMode === "shared" ? "shared" : dreamMode ? "private" : undefined;
+  const dreamControlMode = record.dreamControlMode === "directed" || record.dreamControlMode === "autonomous"
+    ? record.dreamControlMode
+    : dreamMode === "private_autonomous" ? "autonomous" : dreamMode ? "directed" : undefined;
+  return { dreamViewingMode, dreamControlMode, dreamMode };
 }
 
 function normalizeSceneSession(value: unknown): BlackMarketSceneSession | null {
@@ -203,6 +224,14 @@ function normalizeSceneSession(value: unknown): BlackMarketSceneSession | null {
   const characterName = cleanText(record.characterName, 80);
   const userName = cleanText(record.userName, 80) || "用户";
   if (!id || !localTheaterId || !templateId || !title || !characterId || !characterName) return null;
+  const dreamAxes = normalizeDreamAxes(record);
+  const messages = normalizeArray(record.messages, normalizeSceneMessage).slice(0, 80).map(message => {
+    if (message.role !== "user" || message.inputKind) return message;
+    if (dreamAxes.dreamMode === "private_directed") return { ...message, inputKind: "director" as const };
+    if (dreamAxes.dreamMode === "private_autonomous") return { ...message, inputKind: "autonomous" as const };
+    if (dreamAxes.dreamMode === "shared") return { ...message, inputKind: "scene" as const };
+    return message;
+  });
   return {
     id,
     localTheaterId,
@@ -212,12 +241,12 @@ function normalizeSceneSession(value: unknown): BlackMarketSceneSession | null {
     characterName,
     userName,
     userIdentityId: cleanText(record.userIdentityId, 160) || resolveUserIdentity(characterId, "black_market_theater")?.id || "default_user",
-    dreamMode: record.dreamMode === "private_directed" || record.dreamMode === "private_autonomous" ? record.dreamMode : record.dreamMode === "shared" ? "shared" : undefined,
+    ...dreamAxes,
     startedAt: cleanText(record.startedAt, 80) || new Date().toISOString(),
     updatedAt: cleanText(record.updatedAt, 80) || new Date().toISOString(),
     endedAt: cleanText(record.endedAt, 80) || undefined,
     status: record.status === "ended" ? "ended" : "active",
-    messages: normalizeArray(record.messages, normalizeSceneMessage).slice(0, 80),
+    messages,
     summary: cleanText(record.summary, 3000) || undefined,
     summaryWrittenAt: cleanText(record.summaryWrittenAt, 80) || undefined,
   };
@@ -439,6 +468,8 @@ export function startBlackMarketSceneSession(input: {
   characterName: string;
   userName: string;
   userIdentityId: string;
+  dreamViewingMode?: BlackMarketDreamViewingMode;
+  dreamControlMode?: BlackMarketDreamControlMode;
   dreamMode?: BlackMarketDreamMode;
 }): { ok: boolean; state: BlackMarketState; session?: BlackMarketSceneSession; error?: string } {
   const state = loadBlackMarketState();
@@ -455,6 +486,8 @@ export function startBlackMarketSceneSession(input: {
     characterName: input.characterName,
     userName: input.userName || "用户",
     userIdentityId: input.userIdentityId || resolveUserIdentity(input.characterId, "black_market_theater")?.id || "default_user",
+    dreamViewingMode: input.dreamViewingMode,
+    dreamControlMode: input.dreamControlMode,
     dreamMode: input.dreamMode,
     startedAt: now,
     updatedAt: now,
@@ -471,7 +504,12 @@ export function startBlackMarketSceneSession(input: {
   return { ok: true, state: next, session };
 }
 
-export function appendBlackMarketSceneMessage(sessionId: string, role: BlackMarketSceneMessage["role"], content: string): BlackMarketSceneSession | undefined {
+export function appendBlackMarketSceneMessage(
+  sessionId: string,
+  role: BlackMarketSceneMessage["role"],
+  content: string,
+  inputKind?: BlackMarketSceneInputKind,
+): BlackMarketSceneSession | undefined {
   const text = cleanText(content, 30000);
   if (!text) return getBlackMarketSceneSession(sessionId);
   const sessions = loadBlackMarketSceneSessions();
@@ -489,6 +527,7 @@ export function appendBlackMarketSceneMessage(sessionId: string, role: BlackMark
           role,
           content: text,
           createdAt: now,
+          inputKind: role === "user" ? inputKind : undefined,
         },
       ].slice(-80),
     };
@@ -608,10 +647,12 @@ function normalizeProjectionEntry(value: unknown): BlackMarketTheaterProjectionE
   const content = cleanText(record.content, 3000);
   const theaterTitle = cleanText(record.theaterTitle, 80);
   if (!id || !sessionId || !characterId || !timestamp || !content) return null;
+  const dreamAxes = normalizeDreamAxes(record);
   return {
     id, sessionId, characterId, timestamp, content, theaterTitle,
     userIdentityId: cleanText(record.userIdentityId, 160) || "default_user",
-    dreamMode: record.dreamMode === "private_directed" || record.dreamMode === "private_autonomous" ? record.dreamMode : record.dreamMode === "shared" ? "shared" : undefined,
+    ...dreamAxes,
+    mainline: record.mainline !== false,
   };
 }
 
@@ -644,6 +685,9 @@ export function recordBlackMarketTheaterProjectionEvent(input: {
   theaterTitle: string;
   summary: string;
   userIdentityId: string;
+  dreamViewingMode?: BlackMarketDreamViewingMode;
+  dreamControlMode?: BlackMarketDreamControlMode;
+  mainline?: boolean;
   dreamMode?: BlackMarketDreamMode;
   timestamp?: string;
 }): BlackMarketTheaterProjectionEntry | null {
@@ -659,10 +703,15 @@ export function recordBlackMarketTheaterProjectionEvent(input: {
     sessionId: input.sessionId,
     characterId: input.characterId,
     userIdentityId: input.userIdentityId,
+    dreamViewingMode: input.dreamViewingMode,
+    dreamControlMode: input.dreamControlMode,
+    mainline: input.mainline !== false,
     dreamMode: input.dreamMode,
     timestamp,
     theaterTitle,
-    content: input.dreamMode && input.dreamMode !== "shared"
+    content: input.mainline === false
+      ? `[番外存档 ${time}] 《${theaterTitle}》：${summary}`
+      : input.dreamViewingMode === "private" || (input.dreamMode && input.dreamMode !== "shared")
       ? `[私人梦境 ${time}] ${characterName}独自做了一个《${theaterTitle}》相关的梦：${summary}。这是梦中体验与内在余波，不是现实事实；现实中的${userName}没有参与，也不知道梦的内容。[梦境余波约束：因本梦单独造成的每项关系状态变化绝对值≤2；实际幅度必须匹配梦境强度、人设和主线，轻微梦境可为0。仅首次体现一次，不得因同一梦重复累计。]`
       : `[小剧场 ${time}] ${characterName}和${userName}经历了一段《${theaterTitle}》相关事件：${summary}`,
   };
@@ -677,7 +726,7 @@ export function loadBlackMarketTheaterProjectionEntries(
   options?: { afterTimestamp?: string; userIdentityId?: string },
 ): BlackMarketTheaterProjectionEntry[] {
   const userIdentityId = options?.userIdentityId || resolveUserIdentity(characterId, "chat")?.id || "default_user";
-  const entries = loadProjectionEventsByKey(projectionStorageKey(characterId, userIdentityId));
+  const entries = loadProjectionEventsByKey(projectionStorageKey(characterId, userIdentityId)).filter(entry => entry.mainline);
   if (!options?.afterTimestamp) return entries;
   return entries.filter(entry => entry.timestamp > options.afterTimestamp!);
 }

@@ -66,10 +66,15 @@ export type BlackMarketSceneMessage = {
   role: "user" | "assistant";
   content: string;
   createdAt: string;
+  inputKind?: BlackMarketSceneInputKind;
 };
 
 export type BlackMarketSceneSessionStatus = "active" | "ended";
+/** Legacy combined mode, retained for stored-session migration. */
 export type BlackMarketDreamMode = "shared" | "private_directed" | "private_autonomous";
+export type BlackMarketDreamViewingMode = "private" | "shared";
+export type BlackMarketDreamControlMode = "directed" | "autonomous";
+export type BlackMarketSceneInputKind = "scene" | "director" | "autonomous";
 
 export type BlackMarketSceneSession = {
   id: string;
@@ -80,6 +85,9 @@ export type BlackMarketSceneSession = {
   characterName: string;
   userName: string;
   userIdentityId: string;
+  dreamViewingMode?: BlackMarketDreamViewingMode;
+  dreamControlMode?: BlackMarketDreamControlMode;
+  /** @deprecated Stored only for backward compatibility. */
   dreamMode?: BlackMarketDreamMode;
   startedAt: string;
   updatedAt: string;
@@ -95,6 +103,10 @@ export type BlackMarketTheaterProjectionEntry = {
   sessionId: string;
   characterId: string;
   userIdentityId: string;
+  dreamViewingMode?: BlackMarketDreamViewingMode;
+  dreamControlMode?: BlackMarketDreamControlMode;
+  mainline: boolean;
+  /** @deprecated Stored only for backward compatibility. */
   dreamMode?: BlackMarketDreamMode;
   timestamp: string;
   content: string;
