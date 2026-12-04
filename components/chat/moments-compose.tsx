@@ -5,9 +5,11 @@ import { loadCharacters } from "@/lib/character-storage";
 import { loadChatContacts } from "@/lib/chat-storage";
 import { addMomentPost } from "@/lib/moments-storage";
 import { onUserPost } from "@/lib/moments-engine";
-import { resolveUserIdentity } from "@/lib/settings-storage";
-import { saveChatImageToIndexedDB, getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
+import { loadImageGenerationSettings, resolveUserIdentity } from "@/lib/settings-storage";
+import { saveChatImageToIndexedDB } from "@/lib/chat-asset-storage";
+import { generateImageFromConfiguredApi } from "@/lib/image-generation-service";
 import { ChatFallbackAvatar } from "./chat-fallback-avatar";
+import { AlertCircle, RefreshCw, Sparkles, Upload } from "lucide-react";
 
 type Props = {
     onClose: () => void;
@@ -15,6 +17,9 @@ type Props = {
 };
 
 export function MomentsCompose({ onClose, onPublished }: Props) {
+    // Snapshot the active native USER account for the whole compose session.
+    // Switching accounts elsewhere must not change the face or author midway.
+    const [userIdentity] = useState(() => resolveUserIdentity());
     const [text, setText] = useState("");
     const [photoAssetId, setPhotoAssetId] = useState<string | null>(null);
     const [photoPreview, setPhotoPreview] = useState<string | null>(null);
@@ -22,6 +27,14 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
     const [location, setLocation] = useState("");
     const [locationDraft, setLocationDraft] = useState("");
     const [mentionIds, setMentionIds] = useState<Set<string>>(new Set());
+    const [showMediaPicker, setShowMediaPicker] = useState(false);
+    const [showAiGenerator, setShowAiGenerator] = useState(false);
+    const [aiPrompt, setAiPrompt] = useState("");
+    const [useUserReference, setUseUserReference] = useState(true);
+    const [isGenerating, setIsGenerating] = useState(false);
+    const [generationError, setGenerationError] = useState("");
+    const [generatedPrompt, setGeneratedPrompt] = useState("");
+    const [generatedWithReference, setGeneratedWithReference] = useState(false);
 
     // Panel toggles
     const [showMention, setShowMention] = useState(false);
@@ -41,6 +54,12 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
 
     const fileRef = useRef<HTMLInputElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
+    const generationAbortRef = useRef<AbortController | null>(null);
+
+    const currentUserReference = userIdentity
+        ? loadImageGenerationSettings().userReferences?.[userIdentity.id]
+        : undefined;
+    const hasUserReference = Boolean(currentUserReference?.assetId);
 
     const contacts = loadChatContacts();
     const chars = loadCharacters();
@@ -65,6 +84,8 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
         return () => window.cancelAnimationFrame(frame);
     }, []);
 
+    useEffect(() => () => generationAbortRef.current?.abort(), []);
+
     const handleSelectAll = () => {
         const newVal = !isAllSelected;
         const map: Record<string, boolean> = {};
@@ -85,11 +106,31 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
         });
     };
 
-    const handleImageSelect = () => fileRef.current?.click();
+    const handleImageSelect = () => {
+        setShowMediaPicker(prev => !prev);
+        setShowAiGenerator(false);
+        setGenerationError("");
+    };
+
+    const handleChooseUpload = () => {
+        setShowMediaPicker(false);
+        setShowAiGenerator(false);
+        fileRef.current?.click();
+    };
+
+    const handleChooseAi = () => {
+        setShowMediaPicker(false);
+        setShowAiGenerator(true);
+        setGenerationError("");
+        setUseUserReference(hasUserReference);
+    };
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        setGeneratedPrompt("");
+        setGeneratedWithReference(false);
+        setPhotoDesc("");
         const img = new Image();
         const objectUrl = URL.createObjectURL(file);
         img.onload = () => {
@@ -125,7 +166,65 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
         setPhotoAssetId(null);
         setPhotoPreview(null);
         setPhotoDesc("");
+        setGeneratedPrompt("");
+        setGeneratedWithReference(false);
         if (fileRef.current) fileRef.current.value = "";
+    };
+
+    const handleGenerateImage = async () => {
+        const description = aiPrompt.trim();
+        if (!description) {
+            setGenerationError("请先填写生图提示词。");
+            return;
+        }
+        if (!userIdentity) {
+            setGenerationError("当前没有可用的 USER 身份。");
+            return;
+        }
+
+        const settings = loadImageGenerationSettings();
+        if (!settings.enabled) {
+            setGenerationError("图像生成尚未启用，请先在设置中启用生图 API。");
+            return;
+        }
+        if (settings.provider === "novelai" && useUserReference) {
+            setGenerationError("NovelAI 当前不支持 USER 锁脸图，请关闭锁脸后生成或切换到 OpenAI 兼容引擎。");
+            return;
+        }
+        if (useUserReference && !settings.userReferences?.[userIdentity.id]?.assetId) {
+            setGenerationError(`${userIdentity.name} 尚未设置 USER 锁脸图。`);
+            return;
+        }
+
+        generationAbortRef.current?.abort();
+        const controller = new AbortController();
+        generationAbortRef.current = controller;
+        setIsGenerating(true);
+        setGenerationError("");
+        try {
+            const result = await generateImageFromConfiguredApi({
+                description,
+                userIdentityId: userIdentity.id,
+                useReferenceImage: useUserReference,
+                signal: controller.signal,
+            });
+            if (!result) throw new Error("生图接口没有返回图片，请检查当前图像生成配置。");
+
+            const assetId = await saveChatImageToIndexedDB(result.blob);
+            if (controller.signal.aborted) return;
+            if (photoPreview) URL.revokeObjectURL(photoPreview);
+            setPhotoAssetId(assetId);
+            setPhotoPreview(URL.createObjectURL(result.blob));
+            setPhotoDesc(description);
+            setGeneratedPrompt(result.prompt);
+            setGeneratedWithReference(result.usedReferenceImage);
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            setGenerationError(error instanceof Error ? error.message : String(error));
+        } finally {
+            if (generationAbortRef.current === controller) generationAbortRef.current = null;
+            if (!controller.signal.aborted) setIsGenerating(false);
+        }
     };
 
     const handleConfirmLocation = () => {
@@ -169,10 +268,13 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
         const post = addMomentPost({
             authorType: "user",
             authorId: "user",
-            userIdentityId: resolveUserIdentity(undefined, "chat")?.id,
+            userIdentityId: userIdentity?.id,
             content,
             photoUrl: photoAssetId ? `asset://${photoAssetId}` : undefined,
             photoDescription: photoDesc.trim() || undefined,
+            photoUseReferenceImage: generatedPrompt ? generatedWithReference : undefined,
+            photoGenerationStatus: generatedPrompt ? "generated" : undefined,
+            photoGenerationPrompt: generatedPrompt || undefined,
             visibility: visibleCharIds,
             location: location || undefined,
         });
@@ -238,6 +340,95 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
                             </button>
                         )}
                     </div>
+                    {showMediaPicker && !photoPreview && (
+                        <div className="compose-media-picker" role="group" aria-label="添加图片">
+                            <button type="button" onClick={handleChooseUpload} className="compose-media-choice">
+                                <Upload size={20} />
+                                <span>
+                                    <strong>相册上传</strong>
+                                    <small>选择手机里的照片</small>
+                                </span>
+                            </button>
+                            <button type="button" onClick={handleChooseAi} className="compose-media-choice">
+                                <Sparkles size={20} />
+                                <span>
+                                    <strong>AI 生成</strong>
+                                    <small>输入提示词生成新照片</small>
+                                </span>
+                            </button>
+                        </div>
+                    )}
+                    {showAiGenerator && (
+                        <div className="compose-ai-generator">
+                            <div className="compose-ai-heading">
+                                <span>
+                                    <Sparkles size={17} />
+                                    AI 生成照片
+                                </span>
+                                <small>当前账号：{userIdentity?.name || "未设置"}</small>
+                            </div>
+                            <textarea
+                                value={aiPrompt}
+                                onChange={event => setAiPrompt(event.target.value)}
+                                placeholder="描述画面、人物、穿着、动作、场景和摄影风格……"
+                                className="compose-ai-prompt"
+                                rows={4}
+                                disabled={isGenerating}
+                            />
+                            <div className="compose-ai-reference-row">
+                                <span>
+                                    使用当前账号锁脸图
+                                    <small>{hasUserReference ? `已读取 ${userIdentity?.name} 的参考图` : `${userIdentity?.name || "当前账号"} 尚未设置`}</small>
+                                </span>
+                                <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={useUserReference}
+                                    className="ui-toggle"
+                                    data-ui="toggle"
+                                    data-checked={useUserReference ? "" : undefined}
+                                    disabled={!hasUserReference || isGenerating}
+                                    onClick={() => setUseUserReference(prev => !prev)}
+                                >
+                                    <span className="ui-toggle-knob" />
+                                </button>
+                            </div>
+                            {generationError && (
+                                <div className="compose-ai-error" role="alert">
+                                    <AlertCircle size={15} />
+                                    <span>{generationError}</span>
+                                </div>
+                            )}
+                            <div className="compose-ai-actions">
+                                <button
+                                    type="button"
+                                    className="ui-btn ui-btn-soft-action"
+                                    onClick={() => {
+                                        generationAbortRef.current?.abort();
+                                        setIsGenerating(false);
+                                        setShowAiGenerator(false);
+                                        setGenerationError("");
+                                    }}
+                                >
+                                    取消
+                                </button>
+                                {generatedPrompt && photoPreview && (
+                                    <button type="button" className="ui-btn ui-btn-soft-action" onClick={() => setShowAiGenerator(false)}>
+                                        使用此图
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    className="ui-btn ui-btn-success"
+                                    onClick={handleGenerateImage}
+                                    disabled={isGenerating || !aiPrompt.trim()}
+                                >
+                                    {isGenerating ? <RefreshCw size={16} className="animate-spin" /> : <Sparkles size={16} />}
+                                    {isGenerating ? "生成中…" : generatedPrompt ? "重新生成" : "开始生成"}
+                                </button>
+                            </div>
+                        </div>
+                    )}
                     {!photoPreview && (
                         <input
                             value={photoDesc || ""}

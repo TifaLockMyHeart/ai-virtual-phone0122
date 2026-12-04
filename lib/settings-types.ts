@@ -245,6 +245,11 @@ export type ImageGenerationSettings = {
         assetId: string;
         updatedAt: number;
     }>;
+    /** USER face references, keyed by the concrete native USER identity id. */
+    userReferences: Record<string, {
+        assetId: string;
+        updatedAt: number;
+    }>;
     imageHosting: ImageHostingSettings;
 };
 

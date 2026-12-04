@@ -727,6 +727,7 @@ export async function fetchNovelAiModels(apiKey: string): Promise<string[]> {
 export async function generateImageFromConfiguredApi(params: {
   description: string;
   characterId?: string;
+  userIdentityId?: string;
   useReferenceImage?: boolean;
   settings?: ImageGenerationSettings;
   signal?: AbortSignal;
@@ -779,7 +780,14 @@ export async function generateImageFromConfiguredApi(params: {
   const openaiSettings = openaiPreset ? { ...settings, ...openaiPreset } : settings;
   if (!openaiSettings.apiKey.trim() || !openaiSettings.baseUrl.trim() || !openaiSettings.model.trim()) return null;
 
-  const reference = params.characterId ? settings.characterReferences[params.characterId] : undefined;
+  // USER and character references live in separate namespaces. When a USER id
+  // is supplied it always wins, so linked main/alt accounts can never borrow a
+  // character reference or each other's face by accident.
+  const reference = params.userIdentityId
+    ? settings.userReferences?.[params.userIdentityId]
+    : params.characterId
+      ? settings.characterReferences[params.characterId]
+      : undefined;
   const rawReferenceImageDataUrl = params.useReferenceImage && reference?.assetId
     ? await getChatImageFromIndexedDB(reference.assetId)
     : null;
@@ -823,5 +831,12 @@ export function hasCharacterReferenceImage(characterId?: string): boolean {
   if (!characterId) return false;
   const settings = loadImageGenerationSettings();
   const ref = settings.characterReferences?.[characterId];
+  return Boolean(ref?.assetId);
+}
+
+export function hasUserReferenceImage(userIdentityId?: string): boolean {
+  if (!userIdentityId) return false;
+  const settings = loadImageGenerationSettings();
+  const ref = settings.userReferences?.[userIdentityId];
   return Boolean(ref?.assetId);
 }

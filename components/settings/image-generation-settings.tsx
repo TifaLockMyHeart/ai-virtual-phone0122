@@ -7,10 +7,12 @@ import {
     DEFAULT_IMAGE_GENERATION_SETTINGS,
     DEFAULT_NOVELAI_PRESET,
     loadImageGenerationSettings,
+    loadUserIdentities,
     saveImageGenerationSettings,
 } from "@/lib/settings-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
+import type { UserIdentity } from "@/components/settings/user-identity";
 import { getChatImageFromIndexedDB, saveChatImageToIndexedDB } from "@/lib/chat-asset-storage";
 import {
     fetchImageGenerationModels,
@@ -66,7 +68,9 @@ type Status = { success: boolean; message: string };
 export function ImageGenerationSettings() {
     const [settings, setSettings] = useState<ImageGenerationSettingsType>(DEFAULT_IMAGE_GENERATION_SETTINGS);
     const [characters, setCharacters] = useState<Character[]>([]);
+    const [userIdentities, setUserIdentities] = useState<UserIdentity[]>([]);
     const [referencePreviews, setReferencePreviews] = useState<Record<string, string>>({});
+    const [userReferencePreviews, setUserReferencePreviews] = useState<Record<string, string>>({});
     const [models, setModels] = useState<string[]>([]);
     const [isFetchingModels, setIsFetchingModels] = useState(false);
     const [naiModels, setNaiModels] = useState<string[]>(NOVELAI_COMMON_MODELS);
@@ -108,6 +112,7 @@ export function ImageGenerationSettings() {
             setSettings(loaded);
         }
         setCharacters(loadCharacters());
+        setUserIdentities(loadUserIdentities());
     }, []);
 
     useEffect(() => {
@@ -126,6 +131,23 @@ export function ImageGenerationSettings() {
         });
         return () => { cancelled = true; };
     }, [settings.characterReferences]);
+
+    useEffect(() => {
+        let cancelled = false;
+        const refs = settings.userReferences || {};
+        Promise.all(Object.entries(refs).map(async ([identityId, ref]) => {
+            const dataUrl = ref.assetId ? await getChatImageFromIndexedDB(ref.assetId) : null;
+            return [identityId, dataUrl] as const;
+        })).then(entries => {
+            if (cancelled) return;
+            const next: Record<string, string> = {};
+            for (const [identityId, dataUrl] of entries) {
+                if (dataUrl) next[identityId] = dataUrl;
+            }
+            setUserReferencePreviews(next);
+        });
+        return () => { cancelled = true; };
+    }, [settings.userReferences]);
 
     useEffect(() => {
         return () => {
@@ -321,6 +343,28 @@ export function ImageGenerationSettings() {
         setReferencePreviews(prev => {
             const next = { ...prev };
             delete next[characterId];
+            return next;
+        });
+    };
+
+    const uploadUserReference = async (identityId: string, file: File) => {
+        const assetId = await saveChatImageToIndexedDB(file);
+        persist({
+            ...settings,
+            userReferences: {
+                ...(settings.userReferences || {}),
+                [identityId]: { assetId, updatedAt: Date.now() },
+            },
+        });
+    };
+
+    const removeUserReference = (identityId: string) => {
+        const nextRefs = { ...(settings.userReferences || {}) };
+        delete nextRefs[identityId];
+        persist({ ...settings, userReferences: nextRefs });
+        setUserReferencePreviews(prev => {
+            const next = { ...prev };
+            delete next[identityId];
             return next;
         });
     };
@@ -861,10 +905,75 @@ export function ImageGenerationSettings() {
                     <p className="settings-menu-section-title">Character References</p>
                     <Alert variant="info">
                         <Info size={16} className="mt-[2px] shrink-0" />
-                        <span className="leading-[1.5]">NovelAI 当前仅使用文字提示词生成图片，不会读取角色参考图。已有参考图会保留，切回 OpenAI 兼容引擎后仍可继续使用。</span>
+                        <span className="leading-[1.5]">NovelAI 当前仅使用文字提示词生成图片，不会读取角色或 USER 参考图。已有参考图会保留，切回 OpenAI 兼容引擎后仍可继续使用。</span>
                     </Alert>
                 </div>
             ) : (
+                <>
+                <div className="flex flex-col gap-2">
+                    <p className="settings-menu-section-title">USER References</p>
+                    <div className="menu-group">
+                        {userIdentities.length === 0 ? (
+                            <div className="ui-empty py-8">
+                                <Camera size={22} />
+                                <span className="menu-desc">暂无 USER 身份。</span>
+                            </div>
+                        ) : userIdentities.map(identity => {
+                            const preview = userReferencePreviews[identity.id];
+                            return (
+                                <div key={identity.id} className="menu-item">
+                                    <span className="h-11 w-11 shrink-0 overflow-hidden rounded-xl bg-[var(--c-input)]">
+                                        {preview ? (
+                                            <img src={preview} alt="" className="h-full w-full object-cover" />
+                                        ) : identity.avatarUrl ? (
+                                            <img src={identity.avatarUrl} alt="" className="h-full w-full object-cover" />
+                                        ) : (
+                                            <span className="flex h-full w-full items-center justify-center ts-13 font-semibold text-[var(--c-icon)]">
+                                                {identity.name.slice(0, 1)}
+                                            </span>
+                                        )}
+                                    </span>
+                                    <span className="min-w-0 flex flex-1 flex-col">
+                                        <span className="menu-label truncate">{identity.name}</span>
+                                        <span className="menu-desc truncate">{preview ? "已上传 USER 锁脸图" : "未上传 USER 锁脸图"}</span>
+                                    </span>
+                                    <span className="menu-right flex gap-2">
+                                        <button
+                                            type="button"
+                                            className="ui-link-btn"
+                                            aria-label={`上传 ${identity.name} 的 USER 锁脸图`}
+                                            onClick={() => {
+                                                const input = document.createElement("input");
+                                                input.type = "file";
+                                                input.accept = "image/*";
+                                                input.onchange = async () => {
+                                                    const file = input.files?.[0];
+                                                    if (file) await uploadUserReference(identity.id, file);
+                                                };
+                                                input.click();
+                                            }}
+                                        >
+                                            <Upload size={18} />
+                                        </button>
+                                        {preview && (
+                                            <button
+                                                type="button"
+                                                className="ui-link-btn"
+                                                data-variant="danger"
+                                                aria-label={`删除 ${identity.name} 的 USER 锁脸图`}
+                                                onClick={() => removeUserReference(identity.id)}
+                                            >
+                                                <Trash2 size={18} />
+                                            </button>
+                                        )}
+                                    </span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                    <p className="menu-desc mx-2">按具体 USER 账号分别保存；有关联的大小号不会共用或互相兜底。</p>
+                </div>
+
                 <div className="flex flex-col gap-2">
                     <p className="settings-menu-section-title">Character References</p>
                     <div className="menu-group">
@@ -927,6 +1036,7 @@ export function ImageGenerationSettings() {
                         })}
                     </div>
                 </div>
+                </>
             )}
 
             {pendingDeleteOpenAiPresetId && (
