@@ -1607,7 +1607,8 @@ async function resolveStorySession(sessionName: string | undefined, ctx: MascotT
     const charNameById = new Map(chars.map((c) => [c.id, c.name || ""]));
 
     const buildDisplayName = (s: typeof sessions[number]): string => {
-        return s.title || charNameById.get((s as Record<string, unknown>).characterId as string || "") || s.id;
+        const baseName = s.title || charNameById.get((s as Record<string, unknown>).characterId as string || "") || s.id;
+        return `${baseName} · ${s.canonMode === "parallel" ? "平行世界" : "主线剧情"}`;
     };
 
     if (sessionName) {

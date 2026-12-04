@@ -1050,6 +1050,8 @@ export function prepareShortTermContext(
         /** Only the active one-shot extra may opt its current instruction into prompt history. */
         includeNonCanonTheaterHistory?: boolean;
         includeDirectChatEntries?: boolean;
+        /** Isolated fiction may keep its own history while excluding every mainline timeline source. */
+        excludeMainlineTimeline?: boolean;
         timeAware?: boolean;
         promptTimestampOptions?: PromptTimestampOptions;
     },
@@ -1068,6 +1070,8 @@ export function prepareShortTermContext(
         timeAware,
         promptTimestampOptions: options?.promptTimestampOptions,
     });
+
+    if (options?.excludeMainlineTimeline) timeline = [];
 
     const memConfig = loadMemoryConfig();
     timeline = filterTimelineByAllowedSources(timeline, memConfig.shortTermAllowedSources);

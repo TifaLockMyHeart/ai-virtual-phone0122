@@ -56,6 +56,7 @@ import {
   deleteStoryMessage,
   deleteStoryMessagesFrom,
   editStoryMessage,
+  type StoryCanonMode,
   type StoryMessage,
   type StorySession,
   updateStorySession,
@@ -196,12 +197,14 @@ function StoryGeneratingIndicator({
 
 const StoryComposer = memo(function StoryComposer({
   characterName,
+  canonMode,
   isGenerating,
   appendRequest,
   onSend,
   onStop,
 }: {
   characterName: string;
+  canonMode: StoryCanonMode;
   isGenerating: boolean;
   appendRequest: StoryComposerAppendRequest | null;
   onSend: (text: string) => void;
@@ -255,7 +258,9 @@ const StoryComposer = memo(function StoryComposer({
             submit();
           }
         }}
-        placeholder={`以你和“${characterName}”为主角继续这一段剧情……`}
+        placeholder={canonMode === "mainline"
+          ? `继续你和“${characterName}”的现实主线……`
+          : `继续你和“${characterName}”的平行故事……`}
       />
       <button
         className={`story-send-btn${isGenerating ? " is-generating" : ""}`}
@@ -275,6 +280,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
   const [, setStorageVersion] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeCharacterId, setActiveCharacterId] = useState<string>("");
+  const [activeCanonMode, setActiveCanonMode] = useState<StoryCanonMode>("mainline");
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [messages, setMessages] = useState<StoryMessage[]>([]);
   const [visibleMessageCount, setVisibleMessageCount] = useState(STORY_INITIAL_LOAD);
@@ -345,7 +351,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     hydrateStoryStorage().then(() => {
       const initialChar = loadCharacters()[0]?.id || "";
       if (initialChar) {
-        const session = createOrGetStorySession(initialChar);
+        const session = createOrGetStorySession(initialChar, "mainline");
         setActiveCharacterId(initialChar);
         setActiveSessionId(session.id);
         activeSessionIdRef.current = session.id; // 同步更新，堵住生成完成回调的守卫空窗
@@ -362,7 +368,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
 
   useEffect(() => {
     if (!activeCharacterId) return;
-    const session = createOrGetStorySession(activeCharacterId);
+    const session = createOrGetStorySession(activeCharacterId, activeCanonMode);
     setActiveSessionId(session.id);
     activeSessionIdRef.current = session.id; // 同步更新，堵住生成完成回调的守卫空窗
     setVisibleMessageCount(STORY_INITIAL_LOAD);
@@ -371,7 +377,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     setFoldTagsDraft(session.foldTags ?? "think,thinking");
     setContextExcludedTagsDraft(session.contextExcludedTags ?? "think,thinking");
     setStorageVersion((value) => value + 1);
-  }, [activeCharacterId]);
+  }, [activeCharacterId, activeCanonMode]);
 
   // Listen for live CSS updates from 小卷
   useEffect(() => {
@@ -613,6 +619,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     if (!activeSessionId || !userText || isGenerating) return;
     const sessionId = activeSessionId;
     const characterId = activeCharacterId;
+    const canonMode = currentSession?.canonMode ?? activeCanonMode;
 
     const userMessage = pushStoryMessage({
       sessionId,
@@ -632,6 +639,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       const result = await generateStoryCompletion(characterId, historyForGeneration, {
         sessionFoldTags: currentSession?.foldTags,
         sessionContextExcludedTags: currentSession?.contextExcludedTags,
+        canonMode,
         signal: generationRun.controller.signal,
       });
       if (!isCurrentGeneration()) return;
@@ -650,7 +658,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       setStorageVersion((value) => value + 1);
 
       const storyCharacter = characters.find((character) => character.id === characterId);
-      if (storyCharacter) {
+      if (storyCharacter && canonMode === "mainline") {
         void (async () => {
           try {
             incrementEventCounter(characterId);
@@ -817,6 +825,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     if (retryMessage.role !== "assistant" && retryMessage.role !== "user") return;
     const sessionId = activeSessionId;
     const characterId = activeCharacterId;
+    const canonMode = currentSession?.canonMode ?? activeCanonMode;
     const contextMessages = retryMessage.role === "user"
       ? messages.slice(0, msgIndex + 1)
       : messages.slice(0, msgIndex);
@@ -839,6 +848,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       const result = await generateStoryCompletion(characterId, contextMessages, {
         sessionFoldTags: currentSession?.foldTags,
         sessionContextExcludedTags: currentSession?.contextExcludedTags,
+        canonMode,
         signal: generationRun.controller.signal,
       });
       if (!isCurrentGeneration()) return;
@@ -942,6 +952,35 @@ export function StoryApp({ onClose }: StoryAppProps) {
                 <span className="story-character-name">{character.name}</span>
               </button>
             ))}
+          </div>
+        </div>
+
+        <div className="story-drawer-section">
+          <div className="story-drawer-eyebrow">剧情归属</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, paddingTop: 10 }}>
+            <button
+              type="button"
+              className="story-tool-btn"
+              data-active={activeCanonMode === "mainline" ? "true" : undefined}
+              style={activeCanonMode === "mainline" ? { fontWeight: 700, boxShadow: "inset 0 0 0 1px currentColor" } : undefined}
+              onClick={() => setActiveCanonMode("mainline")}
+            >
+              主线剧情
+            </button>
+            <button
+              type="button"
+              className="story-tool-btn"
+              data-active={activeCanonMode === "parallel" ? "true" : undefined}
+              style={activeCanonMode === "parallel" ? { fontWeight: 700, boxShadow: "inset 0 0 0 1px currentColor" } : undefined}
+              onClick={() => setActiveCanonMode("parallel")}
+            >
+              平行世界
+            </button>
+          </div>
+          <div style={{ fontSize: "calc(11px*var(--app-text-scale,1))", lineHeight: 1.65, marginTop: 8, color: "var(--c-story-sub, rgba(95, 82, 61, 0.72))" }}>
+            {activeCanonMode === "mainline"
+              ? "读取现实聊天、朋友圈、日程与记忆；剧情摘要会回流同一主线。"
+              : "只读取人设、世界书和本平行剧情；不会进入现实主线或记忆计数。"}
           </div>
         </div>
 
@@ -1065,9 +1104,9 @@ export function StoryApp({ onClose }: StoryAppProps) {
                   )}
                 </div>
                 <div className="story-meta-body">
-                  <div className="story-meta-title">本次阅读：《 {currentCharacter.name} 》</div>
+                  <div className="story-meta-title">{activeCanonMode === "mainline" ? "主线剧情" : "平行世界"}：《 {currentCharacter.name} 》</div>
                   <div className="story-meta-tags">
-                    {userIdentity?.name || "我"} x {currentCharacter.name}
+                    {userIdentity?.name || "我"} x {currentCharacter.name} · {activeCanonMode === "mainline" ? "与聊天共享记忆" : "独立存档"}
                   </div>
                   <div className="story-meta-desc">
                     {/* Character type might not have description, so we use a stylized default text */}
@@ -1211,6 +1250,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
 
       <StoryComposer
         characterName={currentCharacter.name}
+        canonMode={activeCanonMode}
         isGenerating={isGenerating}
         appendRequest={composerAppendRequest}
         onSend={(text) => { void handleSend(text); }}

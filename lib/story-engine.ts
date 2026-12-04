@@ -19,7 +19,7 @@ import { buildCalendarScheduleMarker, getCurrentCalendarScheduleForPrompt } from
 import { getWeekStartIso } from "./calendar-utils";
 import { parseStoryResponse } from "./story-parser";
 import { STORY_PARSER_VERSION } from "./story-parser";
-import { loadStoryMessages, replaceStoryMessages, type StoryMessage } from "./story-storage";
+import { loadStoryMessages, replaceStoryMessages, type StoryCanonMode, type StoryMessage } from "./story-storage";
 import type { ChatMessage } from "./chat-storage";
 import { MacroEngine } from "./macro-engine";
 
@@ -136,7 +136,7 @@ export function getStoryRenderSignature(characterId: string): { regexSignature: 
 export async function generateStoryCompletion(
   characterId: string,
   history: StoryMessage[],
-  options?: { sessionFoldTags?: string; sessionContextExcludedTags?: string; signal?: AbortSignal },
+  options?: { sessionFoldTags?: string; sessionContextExcludedTags?: string; canonMode?: StoryCanonMode; signal?: AbortSignal },
 ): Promise<StoryGenerationResult> {
   const character = loadCharacters().find((item) => item.id === characterId);
   if (!character) {
@@ -146,7 +146,15 @@ export async function generateStoryCompletion(
   const { apiConfig, preset, regexes, worldBooks, regexSignature, summaryTag } = resolveStoryConfigs(characterId);
   const effectiveFoldTags = options?.sessionFoldTags?.trim() || DEFAULT_STORY_FOLD_TAGS;
   const effectiveContextExcludedTags = options?.sessionContextExcludedTags?.trim() || DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS;
-  const llmMessages = await buildStoryPromptMessages(characterId, history, preset, regexes, worldBooks, effectiveContextExcludedTags);
+  const llmMessages = await buildStoryPromptMessages(
+    characterId,
+    history,
+    preset,
+    regexes,
+    worldBooks,
+    effectiveContextExcludedTags,
+    options?.canonMode ?? "mainline",
+  );
 
   const userIdentity = resolveUserIdentity(characterId, "story");
   const macroEngine = new MacroEngine(character.name, userIdentity?.name ?? "用户");
@@ -181,6 +189,7 @@ async function buildStoryPromptMessages(
   regexes: RegexConfig[],
   worldBooks: WorldBookConfig[],
   contextExcludedTags: string = DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS,
+  canonMode: StoryCanonMode = "mainline",
 ): Promise<LLMMessage[]> {
   const character = loadCharacters().find((item) => item.id === characterId);
   if (!character) {
@@ -193,16 +202,21 @@ async function buildStoryPromptMessages(
   const { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(characterId, "story", {
     userName: userIdentity?.name ?? "用户",
     history: historyMessages,
+    excludeMainlineTimeline: canonMode === "parallel",
   });
 
-  const [memories, coreMemories] = await Promise.all([
-    retrieveMemoriesForPrompt(characterId, wbActivationContext, memConfig).catch(() => null),
-    retrieveCoreMemoriesForPrompt(characterId, memConfig).catch(() => null),
-  ]);
+  const storyActivationContext = historyMessages.slice(-10).map(message => message.content).join("\n");
+  const activationContext = [wbActivationContext, storyActivationContext].filter(Boolean).join("\n");
+  const [memories, coreMemories] = canonMode === "parallel"
+    ? [null, null]
+    : await Promise.all([
+      retrieveMemoriesForPrompt(characterId, activationContext, memConfig).catch(() => null),
+      retrieveCoreMemoriesForPrompt(characterId, memConfig).catch(() => null),
+    ]);
 
   const now = new Date();
 
-  return assemblePromptPayload({
+  const messages = assemblePromptPayload({
     character,
     history: truncatedHistory,
     preset,
@@ -210,20 +224,42 @@ async function buildStoryPromptMessages(
     regexes,
     userIdentity,
     appId: "story",
-    scheduleSummary: buildCalendarScheduleMarker("character", characterId, getWeekStartIso(now)),
-    currentSchedule: getCurrentCalendarScheduleForPrompt("character", characterId, now),
+    scheduleSummary: canonMode === "mainline" ? buildCalendarScheduleMarker("character", characterId, getWeekStartIso(now)) : "",
+    currentSchedule: canonMode === "mainline" ? getCurrentCalendarScheduleForPrompt("character", characterId, now) : "",
     coreMemories: coreMemories ? formatCoreMemories(coreMemories) : "",
     longTermMemories: memories ? formatLongTermMemories(memories) : "",
-    worldBookActivationContext: wbActivationContext,
+    worldBookActivationContext: activationContext,
     recentBlocks,
     unifiedRecentItems,
   });
+
+  messages.push({
+    role: "system",
+    content: canonMode === "parallel"
+      ? [
+        "<story_canon_boundary>",
+        "【剧情归属：平行世界】这是与现实主线完全隔离的独立故事线。",
+        "只把当前剧情会话内已经发生的内容当作连续事实；不得把现实聊天、朋友圈、日记、日程、主线剧情或长期/核心记忆偷渡为本世界已发生事实。",
+        "角色的基础人设、性格和已启用世界书仍然有效；除非本会话明确改写背景，不得用‘平行世界’作为 OOC 理由。",
+        "本故事不会让现实主线中的角色或用户凭空知情，也不得暗示本段必然发生在现实中。",
+        "</story_canon_boundary>",
+      ].join("\n")
+      : [
+        "<story_canon_boundary>",
+        "【剧情归属：现实主线】这是角色与用户共同主线中真实发生的长篇叙事。",
+        "必须延续已注入的现实聊天、朋友圈、日记、日程、记忆和既有关系；本轮摘要会回流主线，因此不得写成梦、假设、平行世界或无后果番外。",
+        "叙事正文与普通聊天不是同一种显示形式，但其中实际发生的事件属于同一条主线。",
+        "</story_canon_boundary>",
+      ].join("\n"),
+    _debugMeta: { marker: "storyCanonBoundary", depth: 0, order: Number.MAX_SAFE_INTEGER },
+  });
+  return messages;
 }
 
 export async function previewStoryPromptPayload(
   characterId: string,
   history: StoryMessage[],
-  options?: { sessionContextExcludedTags?: string },
+  options?: { sessionContextExcludedTags?: string; canonMode?: StoryCanonMode },
 ): Promise<StoryPreviewResult> {
   const character = loadCharacters().find((item) => item.id === characterId);
   if (!character) {
@@ -231,7 +267,15 @@ export async function previewStoryPromptPayload(
   }
   const { apiConfig, preset, regexes, worldBooks } = resolveStoryConfigs(characterId);
   const effectiveContextExcludedTags = options?.sessionContextExcludedTags?.trim() || DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS;
-  const llmMessages = await buildStoryPromptMessages(characterId, history, preset, regexes, worldBooks, effectiveContextExcludedTags);
+  const llmMessages = await buildStoryPromptMessages(
+    characterId,
+    history,
+    preset,
+    regexes,
+    worldBooks,
+    effectiveContextExcludedTags,
+    options?.canonMode ?? "mainline",
+  );
   return {
     messages: previewMessagesForApi(apiConfig, preset, llmMessages),
     characterName: character.name,

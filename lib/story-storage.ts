@@ -8,9 +8,12 @@ export type StoryUiPrefs = {
   theme?: string;
 };
 
+export type StoryCanonMode = "mainline" | "parallel";
+
 export type StorySession = {
   id: string;
   characterId: string;
+  canonMode: StoryCanonMode;
   title?: string;
   updatedAt: string;
   customCSS?: string;
@@ -89,7 +92,7 @@ function isPreferredStorySession(candidate: StorySession, current: StorySession)
 
 function normalizeStorySessions(sessions: StorySession[]): { items: StorySession[]; changed: boolean } {
   const normalized: StorySession[] = [];
-  const indexByCharacter = new Map<string, number>();
+  const indexByScope = new Map<string, number>();
   let changed = false;
 
   for (const session of sessions) {
@@ -99,12 +102,14 @@ function normalizeStorySessions(sessions: StorySession[]): { items: StorySession
       changed = true;
       continue;
     }
-    const item = id === session.id && characterId === session.characterId
+    const canonMode: StoryCanonMode = session.canonMode === "parallel" ? "parallel" : "mainline";
+    const item = id === session.id && characterId === session.characterId && canonMode === session.canonMode
       ? session
-      : { ...session, id, characterId };
-    const existingIndex = indexByCharacter.get(characterId);
+      : { ...session, id, characterId, canonMode };
+    const scopeKey = `${characterId}:${canonMode}`;
+    const existingIndex = indexByScope.get(scopeKey);
     if (existingIndex === undefined) {
-      indexByCharacter.set(characterId, normalized.length);
+      indexByScope.set(scopeKey, normalized.length);
       normalized.push(item);
       if (item !== session) changed = true;
       continue;
@@ -152,18 +157,19 @@ export function loadStoryMessages(sessionId: string): StoryMessage[] {
     .sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
 }
 
-export function createOrGetStorySession(characterId: string): StorySession {
+export function createOrGetStorySession(characterId: string, canonMode: StoryCanonMode = "mainline"): StorySession {
   const normalized = normalizeStorySessions(_sessionsCache);
   if (normalized.changed) {
     _sessionsCache = normalized.items;
     persistStorySessionsSnapshot(normalized.items);
   }
-  const existing = _sessionsCache.find((session) => session.characterId === characterId);
+  const existing = _sessionsCache.find((session) => session.characterId === characterId && session.canonMode === canonMode);
   if (existing) return existing;
 
   const session: StorySession = {
     id: generateId("story_sess"),
     characterId,
+    canonMode,
     updatedAt: new Date().toISOString(),
     uiPrefs: {},
   };
@@ -262,7 +268,7 @@ export function loadStoryProjectionEntries(
   characterId: string,
   options?: { afterTimestamp?: string; userName?: string; charName?: string }
 ): StoryProjectionEntry[] {
-  const session = _sessionsCache.find((item) => item.characterId === characterId);
+  const session = _sessionsCache.find((item) => item.characterId === characterId && item.canonMode === "mainline");
   if (!session) return [];
   const messages = loadStoryMessages(session.id);
   const projections: StoryProjectionEntry[] = [];

@@ -439,10 +439,12 @@ export function DebugPromptPanel() {
         setError(null);
         setLoading(true);
         try {
-            const session = loadStorySessions().find(s => s.characterId === storyCharacterId);
+            const sessions = loadStorySessions().filter(s => s.characterId === storyCharacterId);
+            const session = sessions.find(s => s.canonMode === "mainline") ?? sessions[0];
             const history = session ? loadStoryMessages(session.id) : [];
             const result = await previewStoryPromptPayload(storyCharacterId, history, {
                 sessionContextExcludedTags: session?.contextExcludedTags,
+                canonMode: session?.canonMode ?? "mainline",
             });
             setStoryResult(result);
             setExpandedIdx(new Set()); setBadgesShownIdx(new Set());
