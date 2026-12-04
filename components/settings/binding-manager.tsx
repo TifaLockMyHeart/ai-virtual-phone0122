@@ -14,6 +14,7 @@ import {
     Mic,
     RotateCcw,
     User,
+    UserPlus,
     Wrench,
     X,
     type LucideIcon,
@@ -962,7 +963,17 @@ export function BindingManager() {
             {level === "global" && (
                 <>
                     <section className="flex flex-col gap-3">
-                        <p className="settings-menu-section-title min-w-0">Global Defaults</p>
+                        <div className="flex items-center justify-between gap-3">
+                            <p className="settings-menu-section-title min-w-0">Global Defaults</p>
+                            <button
+                                type="button"
+                                onClick={() => setShowCharacterPicker(true)}
+                                className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[18px] bg-black px-3 text-[calc(11px*var(--app-text-scale,1))] font-bold text-white shadow-sm transition-all hover:bg-gray-800 hover:shadow-md active:scale-95 focus:outline-none"
+                            >
+                                <UserPlus size={14} strokeWidth={1.8} />
+                                为角色配置专属绑定
+                            </button>
+                        </div>
                         {renderGlobalSlotCards()}
                     </section>
 
