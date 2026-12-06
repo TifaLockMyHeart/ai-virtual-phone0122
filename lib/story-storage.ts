@@ -214,6 +214,62 @@ export function updateStorySession(sessionId: string, updates: Partial<StorySess
   return next;
 }
 
+export type TransferStorySessionResult =
+  | { ok: true; session: StorySession }
+  | { ok: false; reason: "not_found" | "same_owner" | "target_conflict" };
+
+/**
+ * Move one complete story timeline to another USER account.
+ *
+ * A target scope may contain an automatically-created blank session. That
+ * placeholder can safely make way for the transferred timeline. A target that
+ * already contains messages is never overwritten or merged implicitly.
+ */
+export function transferStorySessionUserIdentity(
+  sessionId: string,
+  targetUserIdentityId: string,
+): TransferStorySessionResult {
+  const targetId = targetUserIdentityId.trim();
+  const idx = _sessionsCache.findIndex((session) => session.id === sessionId);
+  if (idx === -1 || !targetId) return { ok: false, reason: "not_found" };
+
+  const source = _sessionsCache[idx];
+  if (source.userIdentityId === targetId) return { ok: false, reason: "same_owner" };
+
+  const targetSession = _sessionsCache.find((session) => (
+    session.id !== source.id
+    && session.userIdentityId === targetId
+    && session.characterId === source.characterId
+    && session.canonMode === source.canonMode
+  ));
+  if (targetSession) {
+    const targetHasMessages = _messagesCache.some((message) => message.sessionId === targetSession.id);
+    const targetHasCustomData = Boolean(
+      targetSession.title
+      || targetSession.lastMessageId
+      || targetSession.lastMessagePreview
+      || targetSession.customCSS
+      || targetSession.foldTags
+      || targetSession.contextExcludedTags
+      || Object.keys(targetSession.uiPrefs || {}).length > 0
+    );
+    if (targetHasMessages || targetHasCustomData) return { ok: false, reason: "target_conflict" };
+    _sessionsCache = _sessionsCache.filter((session) => session.id !== targetSession.id);
+    storyDb.sessions.delete(targetSession.id).catch(() => undefined);
+  }
+
+  const sourceIndex = _sessionsCache.findIndex((session) => session.id === sessionId);
+  if (sourceIndex === -1) return { ok: false, reason: "not_found" };
+  const next: StorySession = {
+    ..._sessionsCache[sourceIndex],
+    userIdentityId: targetId,
+    updatedAt: new Date().toISOString(),
+  };
+  _sessionsCache[sourceIndex] = next;
+  storyDb.sessions.put(next).catch(() => undefined);
+  return { ok: true, session: next };
+}
+
 export function pushStoryMessage(
   input: Omit<StoryMessage, "id" | "createdAt">
 ): StoryMessage {

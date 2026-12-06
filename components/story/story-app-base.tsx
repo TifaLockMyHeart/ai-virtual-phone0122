@@ -41,7 +41,7 @@ import { StoryHtmlRenderer } from "@/components/ui/story-html-renderer";
 import { loadCharacters } from "@/lib/character-storage";
 import { maybeRunSummarization } from "@/lib/memory-summarizer";
 import { incrementEventCounter } from "@/lib/memory-storage";
-import { resolveUserIdentity } from "@/lib/settings-storage";
+import { loadUserIdentities, resolveUserIdentity } from "@/lib/settings-storage";
 import {
   generateStoryCompletion,
   getStoryRenderSignature,
@@ -59,6 +59,7 @@ import {
   type StoryCanonMode,
   type StoryMessage,
   type StorySession,
+  transferStorySessionUserIdentity,
   updateStorySession,
 } from "@/lib/story-storage";
 import { SessionCustomCSS } from "@/components/ui/session-custom-css";
@@ -300,6 +301,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState("");
   const [cssModalOpen, setCssModalOpen] = useState(false);
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const shellInnerRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
@@ -312,6 +314,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
 
   const characters = useMemo(() => loadCharacters(), []);
+  const userIdentities = useMemo(() => loadUserIdentities(), []);
   const userIdentity = useMemo(
     () => resolveUserIdentity(activeCharacterId, "story") ?? resolveUserIdentity(activeCharacterId) ?? resolveUserIdentity(),
     [activeCharacterId]
@@ -614,6 +617,44 @@ export function StoryApp({ onClose }: StoryAppProps) {
     setStorageVersion((value) => value + 1);
   }
 
+  function handleTransferStory(targetUserIdentityId: string) {
+    if (!currentSession || isGenerating) return;
+    const sourceUserIdentityId = currentSession.userIdentityId;
+    const targetIdentity = userIdentities.find((identity) => identity.id === targetUserIdentityId);
+    if (!targetIdentity) return;
+    const confirmed = window.confirm(
+      `确定把当前${currentSession.canonMode === "mainline" ? "主线剧情" : "平行剧情"}完整转移给“${targetIdentity.name}”吗？`,
+    );
+    if (!confirmed) return;
+
+    const result = transferStorySessionUserIdentity(currentSession.id, targetUserIdentityId);
+    if (!result.ok) {
+      if (result.reason === "target_conflict") {
+        window.alert(`“${targetIdentity.name}”已经有这个角色的${currentSession.canonMode === "mainline" ? "主线剧情" : "平行剧情"}，为防止覆盖，请先处理目标账号的现有剧情。`);
+      } else {
+        window.alert("剧情转移失败，请重新进入剧情页后再试。");
+      }
+      return;
+    }
+
+    const replacement = createOrGetStorySession(
+      activeCharacterId,
+      activeCanonMode,
+      sourceUserIdentityId,
+    );
+    setActiveSessionId(replacement.id);
+    activeSessionIdRef.current = replacement.id;
+    setMessages(loadStoryMessages(replacement.id));
+    setVisibleMessageCount(STORY_INITIAL_LOAD);
+    setCustomCssDraft(replacement.customCSS || "");
+    setFoldTagsDraft(replacement.foldTags ?? "think,thinking");
+    setContextExcludedTagsDraft(replacement.contextExcludedTags ?? "think,thinking");
+    setTransferModalOpen(false);
+    setDrawerOpen(false);
+    setStorageVersion((value) => value + 1);
+    window.alert(`已转移给“${targetIdentity.name}”。切换到该账号后即可继续这段剧情。`);
+  }
+
   async function handleSend(userTextInput: string) {
     const userText = userTextInput.trim();
     if (!activeSessionId || !userText || isGenerating) return;
@@ -659,11 +700,12 @@ export function StoryApp({ onClose }: StoryAppProps) {
 
       const storyCharacter = characters.find((character) => character.id === characterId);
       if (storyCharacter && canonMode === "mainline") {
+        const storyUserIdentityId = currentSession?.userIdentityId;
         void (async () => {
           try {
-            incrementEventCounter(characterId);
-            incrementEventCounter(characterId);
-            await maybeRunSummarization(characterId, storyCharacter.name);
+            incrementEventCounter(characterId, storyUserIdentityId);
+            incrementEventCounter(characterId, storyUserIdentityId);
+            await maybeRunSummarization(characterId, storyCharacter.name, storyUserIdentityId);
           } catch (err) {
             console.warn("[StoryApp] Memory counter/summarization failed:", err);
           }
@@ -957,6 +999,23 @@ export function StoryApp({ onClose }: StoryAppProps) {
 
         <div className="story-drawer-section">
           <div className="story-drawer-eyebrow">剧情归属</div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, paddingTop: 10 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "var(--c-story-sub, rgba(95, 82, 61, 0.72))" }}>当前账号</div>
+              <div style={{ marginTop: 2, fontSize: "calc(14px*var(--app-text-scale,1))", fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {userIdentities.find((identity) => identity.id === currentSession.userIdentityId)?.name || userIdentity?.name || "用户"}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="story-tool-btn"
+              disabled={isGenerating || userIdentities.filter((identity) => identity.id !== currentSession.userIdentityId).length === 0}
+              onClick={() => setTransferModalOpen(true)}
+              style={{ width: "auto", flexShrink: 0, opacity: isGenerating ? 0.45 : 1 }}
+            >
+              转移此剧情
+            </button>
+          </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, paddingTop: 10 }}>
             <button
               type="button"
@@ -1053,6 +1112,57 @@ export function StoryApp({ onClose }: StoryAppProps) {
           </button>
         </div>
       </aside>
+
+      {transferModalOpen ? (
+        <div
+          className="story-drawer-overlay"
+          style={{ zIndex: 240, display: "flex", alignItems: "center", justifyContent: "center", padding: 22 }}
+          onClick={() => setTransferModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="转移剧情到其他账号"
+            onClick={(event) => event.stopPropagation()}
+            style={{
+              width: "min(360px, 100%)",
+              maxHeight: "70vh",
+              overflow: "auto",
+              padding: 18,
+              background: "var(--c-story-drawer-top, #fdfdfd)",
+              color: "var(--c-story-text, #4b4335)",
+              boxShadow: "0 18px 60px rgba(0,0,0,0.2)",
+            }}
+          >
+            <div style={{ fontSize: "calc(16px*var(--app-text-scale,1))", fontWeight: 700 }}>转移到哪个账号？</div>
+            <div style={{ marginTop: 5, fontSize: "calc(12px*var(--app-text-scale,1))", lineHeight: 1.6, color: "var(--c-story-sub, rgba(95, 82, 61, 0.72))" }}>
+              整段剧情及其页面设置会一起移动，当前账号不再显示它。
+            </div>
+            <div style={{ display: "grid", gap: 8, marginTop: 14 }}>
+              {userIdentities
+                .filter((identity) => identity.id !== currentSession.userIdentityId)
+                .map((identity) => (
+                  <button
+                    key={identity.id}
+                    type="button"
+                    className="story-tool-btn"
+                    onClick={() => handleTransferStory(identity.id)}
+                  >
+                    {identity.name}
+                  </button>
+                ))}
+            </div>
+            <button
+              type="button"
+              className="story-tool-btn"
+              onClick={() => setTransferModalOpen(false)}
+              style={{ marginTop: 12 }}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="story-shell-inner" ref={shellInnerRef}>
 
