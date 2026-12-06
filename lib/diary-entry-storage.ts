@@ -1,4 +1,6 @@
 import { kvGet, kvRemove, kvSet, registerKvMigration } from "./kv-db";
+import { resolveUserIdentity } from "./settings-storage";
+import { resolveLegacyUserIdentityId } from "./user-identity-group";
 import {
   DEFAULT_DIARY_ENTRY_TIMER_SETTINGS,
   type DiaryEntry,
@@ -134,6 +136,15 @@ function normalizeTrigger(value: unknown): DiaryEntryTrigger {
   return value === "timer" ? "timer" : "manual";
 }
 
+function resolveActiveDiaryUserIdentityId(): string {
+  return resolveUserIdentity(undefined, "diary")?.id || "default_user";
+}
+
+function resolveStoredDiaryUserIdentityId(value: unknown): string {
+  const stored = cleanText(value, 160);
+  return stored || resolveLegacyUserIdentityId() || resolveActiveDiaryUserIdentityId();
+}
+
 export function loadDiaryEntryFontAssetId(): string | null {
   const raw = kvGet(DIARY_ENTRY_FONT_ASSET_KEY);
   const id = typeof raw === "string" ? raw.trim() : "";
@@ -182,6 +193,7 @@ export function normalizeDiaryEntry(raw: unknown): DiaryEntry | null {
 
   return {
     id,
+    userIdentityId: resolveStoredDiaryUserIdentityId(record.userIdentityId ?? record.user_identity_id),
     characterId,
     characterName: cleanText(record.characterName ?? record.character_name, 80) || "角色",
     title,
@@ -201,7 +213,7 @@ export function normalizeDiaryEntry(raw: unknown): DiaryEntry | null {
   };
 }
 
-export function loadDiaryEntries(): DiaryEntry[] {
+function loadAllDiaryEntries(): DiaryEntry[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = kvGet(ENTRIES_KEY);
@@ -217,14 +229,24 @@ export function loadDiaryEntries(): DiaryEntry[] {
   }
 }
 
+export function loadDiaryEntries(userIdentityId = resolveActiveDiaryUserIdentityId()): DiaryEntry[] {
+  return loadAllDiaryEntries().filter(entry => entry.userIdentityId === userIdentityId);
+}
+
 export function saveDiaryEntries(entries: DiaryEntry[]): void {
   if (typeof window === "undefined") return;
+  const activeUserIdentityId = resolveActiveDiaryUserIdentityId();
   const normalized = entries
-    .map(normalizeDiaryEntry)
+    .map(entry => normalizeDiaryEntry({ ...entry, userIdentityId: entry.userIdentityId || activeUserIdentityId }))
     .filter((entry): entry is DiaryEntry => Boolean(entry))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 500);
-  kvSet(ENTRIES_KEY, JSON.stringify(normalized));
+  const replacedOwners = new Set(normalized.map(entry => entry.userIdentityId));
+  if (replacedOwners.size === 0) replacedOwners.add(activeUserIdentityId);
+  const preserved = loadAllDiaryEntries().filter(entry => !replacedOwners.has(entry.userIdentityId));
+  kvSet(ENTRIES_KEY, JSON.stringify([...normalized, ...preserved]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 2000)));
 }
 
 export function createDiaryEntry(input: DiaryEntryInput): DiaryEntry {
@@ -232,6 +254,7 @@ export function createDiaryEntry(input: DiaryEntryInput): DiaryEntry {
   const body = cleanMultilineText(input.body, 6000);
   const entry: DiaryEntry = {
     id: generateId("diary_entry"),
+    userIdentityId: cleanText(input.userIdentityId, 160) || resolveActiveDiaryUserIdentityId(),
     characterId: cleanText(input.characterId, 120),
     characterName: cleanText(input.characterName, 80) || "角色",
     title: cleanText(input.title, 80) || body.slice(0, 20) || "未命名日记",
@@ -251,7 +274,7 @@ export function createDiaryEntry(input: DiaryEntryInput): DiaryEntry {
 
 export function deleteDiaryEntry(id: string): void {
   if (!id) return;
-  saveDiaryEntries(loadDiaryEntries().filter(entry => entry.id !== id));
+  kvSet(ENTRIES_KEY, JSON.stringify(loadAllDiaryEntries().filter(entry => entry.id !== id)));
 }
 
 export function loadDiaryEntryTimerSettings(): DiaryEntryTimerSettings {

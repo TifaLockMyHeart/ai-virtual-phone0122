@@ -3,7 +3,7 @@
 // a unified timeline. Replaces the old ShortTermEvent IndexedDB approach.
 // Used by: memory-bank-page (UI display), memory-summarizer (summarization input).
 
-import { findChatSessionForCharacter, isChatSessionOwnedByUserIdentity, isReadingDiscussMessage, isSystemInstructionMessage, loadChatSessions, loadChatMessages, type ChatMessage } from "./chat-storage";
+import { findChatSessionForCharacter, isChatSessionOwnedByUserIdentity, isDirectorInstructionMessage, isReadingDiscussMessage, isSystemInstructionMessage, loadChatSessions, loadChatMessages, type ChatMessage } from "./chat-storage";
 import { buildGroupAdminBracketText } from "./group-admin";
 import { loadMomentPosts, loadMomentComments } from "./moments-storage";
 import { resolveMomentUserIdentity } from "./moment-user-identity";
@@ -204,6 +204,9 @@ export function loadNativeTimeline(
         const messages = loadChatMessages(gs.id);
         for (const msg of messages) {
             if (msg.isRetracted) continue;
+            // Backstage spectator directions guide only that group generation;
+            // they are not events that characters may remember in other apps.
+            if (isDirectorInstructionMessage(msg)) continue;
             if (isPromptHiddenChatMessage(msg)) continue;
             if (options?.afterTimestamp && msg.createdAt <= options.afterTimestamp) continue;
 
@@ -538,6 +541,7 @@ export function loadNativeTimeline(
         afterTimestamp: options?.afterTimestamp,
         userName,
         charName,
+        userIdentityId: activeUserIdentity?.id,
     });
     for (const storyEntry of storyEntries) {
         entries.push({
@@ -667,7 +671,7 @@ export function loadNativeTimeline(
     }
 
     // ── Diary entries ──
-    const diaryEntries = loadDiaryEntries().filter(entry =>
+    const diaryEntries = loadDiaryEntries(activeUserIdentity?.id).filter(entry =>
         entry.characterId === characterId
         && (!options?.afterTimestamp || entry.createdAt > options.afterTimestamp)
     );

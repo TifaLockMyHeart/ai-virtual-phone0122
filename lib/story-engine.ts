@@ -201,6 +201,7 @@ async function buildStoryPromptMessages(
   const memConfig = loadMemoryConfig();
   const { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(characterId, "story", {
     userName: userIdentity?.name ?? "用户",
+    userIdentityId: userIdentity?.id,
     history: historyMessages,
     excludeMainlineTimeline: canonMode === "parallel",
   });
@@ -210,8 +211,8 @@ async function buildStoryPromptMessages(
   const [memories, coreMemories] = canonMode === "parallel"
     ? [null, null]
     : await Promise.all([
-      retrieveMemoriesForPrompt(characterId, activationContext, memConfig).catch(() => null),
-      retrieveCoreMemoriesForPrompt(characterId, memConfig).catch(() => null),
+      retrieveMemoriesForPrompt(characterId, activationContext, memConfig, userIdentity?.id).catch(() => null),
+      retrieveCoreMemoriesForPrompt(characterId, memConfig, userIdentity?.id).catch(() => null),
     ]);
 
   const now = new Date();

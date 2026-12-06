@@ -408,9 +408,11 @@ export function TextPhotoModal({ userIdentity, characters, onSend, onClose }: Te
 interface SystemInstructionModalProps {
     onSend: (text: string) => void;
     onClose: () => void;
+    title?: string;
+    description?: string;
 }
 
-export function SystemInstructionModal({ onSend, onClose }: SystemInstructionModalProps) {
+export function SystemInstructionModal({ onSend, onClose, title = "系统指令注入", description }: SystemInstructionModalProps) {
     const [text, setText] = useState("");
     const trimmed = text.trim();
 
@@ -422,7 +424,8 @@ export function SystemInstructionModal({ onSend, onClose }: SystemInstructionMod
     return (
         <div className="modal-overlay" onClick={onClose}>
             <div onClick={e => e.stopPropagation()} className="modal-dialog">
-                <div className="ts-16 font-semibold text-center text-[var(--c-text)]">系统指令注入</div>
+                <div className="ts-16 font-semibold text-center text-[var(--c-text)]">{title}</div>
+                {description ? <p className="menu-desc !mt-0 leading-5">{description}</p> : null}
                 <label className="w-full flex flex-col gap-2">
                     <span className="menu-label">指令内容</span>
                     <textarea

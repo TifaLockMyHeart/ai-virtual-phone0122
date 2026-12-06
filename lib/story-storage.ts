@@ -1,5 +1,7 @@
 import Dexie from "dexie";
 import { formatChatTimestamp } from "./llm-prompt-assembler";
+import { resolveUserIdentity } from "./settings-storage";
+import { resolveLegacyUserIdentityId } from "./user-identity-group";
 
 export type StoryUiPrefs = {
   hideBubble?: boolean;
@@ -12,6 +14,8 @@ export type StoryCanonMode = "mainline" | "parallel";
 
 export type StorySession = {
   id: string;
+  /** USER account that owns this story timeline. */
+  userIdentityId: string;
   characterId: string;
   canonMode: StoryCanonMode;
   title?: string;
@@ -67,6 +71,14 @@ function generateId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function resolveActiveStoryUserIdentityId(): string {
+  return resolveUserIdentity(undefined, "story")?.id || "default_user";
+}
+
+function resolveStoredStoryUserIdentityId(value: string | undefined): string {
+  return value?.trim() || resolveLegacyUserIdentityId() || resolveActiveStoryUserIdentityId();
+}
+
 function parseTime(value: string | undefined): number {
   if (!value) return 0;
   const parsed = new Date(value).getTime();
@@ -102,11 +114,13 @@ function normalizeStorySessions(sessions: StorySession[]): { items: StorySession
       changed = true;
       continue;
     }
+    const userIdentityId = resolveStoredStoryUserIdentityId(session.userIdentityId);
     const canonMode: StoryCanonMode = session.canonMode === "parallel" ? "parallel" : "mainline";
-    const item = id === session.id && characterId === session.characterId && canonMode === session.canonMode
+    const item = id === session.id && characterId === session.characterId
+      && userIdentityId === session.userIdentityId && canonMode === session.canonMode
       ? session
-      : { ...session, id, characterId, canonMode };
-    const scopeKey = `${characterId}:${canonMode}`;
+      : { ...session, id, userIdentityId, characterId, canonMode };
+    const scopeKey = `${userIdentityId}:${characterId}:${canonMode}`;
     const existingIndex = indexByScope.get(scopeKey);
     if (existingIndex === undefined) {
       indexByScope.set(scopeKey, normalized.length);
@@ -144,11 +158,13 @@ export async function hydrateStoryStorage(): Promise<void> {
   _hydrated = true;
 }
 
-export function loadStorySessions(): StorySession[] {
+export function loadStorySessions(userIdentityId = resolveActiveStoryUserIdentityId()): StorySession[] {
   const normalized = normalizeStorySessions(_sessionsCache);
   if (normalized.changed) _sessionsCache = normalized.items;
   // 空值安全：旧版本/异常导入的数据可能缺 updatedAt，排序不能让页面崩溃
-  return [..._sessionsCache].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  return _sessionsCache
+    .filter(session => session.userIdentityId === userIdentityId)
+    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
 }
 
 export function loadStoryMessages(sessionId: string): StoryMessage[] {
@@ -157,17 +173,23 @@ export function loadStoryMessages(sessionId: string): StoryMessage[] {
     .sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
 }
 
-export function createOrGetStorySession(characterId: string, canonMode: StoryCanonMode = "mainline"): StorySession {
+export function createOrGetStorySession(
+  characterId: string,
+  canonMode: StoryCanonMode = "mainline",
+  userIdentityId = resolveActiveStoryUserIdentityId(),
+): StorySession {
   const normalized = normalizeStorySessions(_sessionsCache);
   if (normalized.changed) {
     _sessionsCache = normalized.items;
     persistStorySessionsSnapshot(normalized.items);
   }
-  const existing = _sessionsCache.find((session) => session.characterId === characterId && session.canonMode === canonMode);
+  const existing = _sessionsCache.find((session) => session.userIdentityId === userIdentityId
+    && session.characterId === characterId && session.canonMode === canonMode);
   if (existing) return existing;
 
   const session: StorySession = {
     id: generateId("story_sess"),
+    userIdentityId,
     characterId,
     canonMode,
     updatedAt: new Date().toISOString(),
@@ -266,9 +288,11 @@ function compactProjectionText(text: string, maxLen = 160): string {
 
 export function loadStoryProjectionEntries(
   characterId: string,
-  options?: { afterTimestamp?: string; userName?: string; charName?: string }
+  options?: { afterTimestamp?: string; userName?: string; charName?: string; userIdentityId?: string }
 ): StoryProjectionEntry[] {
-  const session = _sessionsCache.find((item) => item.characterId === characterId && item.canonMode === "mainline");
+  const userIdentityId = options?.userIdentityId || resolveActiveStoryUserIdentityId();
+  const session = _sessionsCache.find((item) => item.userIdentityId === userIdentityId
+    && item.characterId === characterId && item.canonMode === "mainline");
   if (!session) return [];
   const messages = loadStoryMessages(session.id);
   const projections: StoryProjectionEntry[] = [];

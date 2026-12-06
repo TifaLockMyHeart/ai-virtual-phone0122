@@ -591,6 +591,23 @@ function parseSegment(segment: string, parts: ParsedMessagePart[]) {
     parts.push({ content: segment });
 }
 
+/**
+ * Some providers occasionally ignore the "blank line between bubbles" rule and
+ * return several short chat messages separated by only one newline. Treat that
+ * shape as multiple bubbles, while preserving intentional multiline prose,
+ * Markdown lists/quotes/tables and long paragraphs as one message.
+ */
+function splitTolerantChatSegments(text: string): string[] {
+    const doubleLineSegments = text.split(/\n\n+/).map(item => item.trim()).filter(Boolean);
+    return doubleLineSegments.flatMap(segment => {
+        const lines = segment.split(/\n+/).map(item => item.trim()).filter(Boolean);
+        if (lines.length < 2 || lines.length > 8) return [segment];
+        if (segment.length > 360 || lines.some(line => line.length > 120)) return [segment];
+        if (lines.some(line => /^(?:```|#{1,6}\s|>|[-*+]\s|\d+[.)、]\s|\|)/.test(line))) return [segment];
+        return lines;
+    });
+}
+
 // ── Main parser ──────────────────────────────────────────
 
 export function parseAIResponse(rawText: string, previousState: StateValue[]): ParsedAIResponse {
@@ -646,8 +663,9 @@ export function parseAIResponse(rawText: string, previousState: StateValue[]): P
         .replace(/\n\n+(?=\[表情包[：:][^\]]+\])/g, "\n")
         .replace(/(\[表情包[：:][^\]]+\])\n\n+/g, "$1\n");
 
-    // 3. Split by double newlines (placeholders still in place)
-    const segments = stickerMerged.split(/\n\n+/).map(s => s.trim()).filter(Boolean);
+    // 3. Split by double newlines. Tolerate providers that use a single newline
+    // between several short chat bubbles, without breaking structured prose.
+    const segments = splitTolerantChatSegments(stickerMerged);
 
     // 4. Parse each segment
     const parts: ParsedMessagePart[] = [];

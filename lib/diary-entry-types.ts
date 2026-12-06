@@ -14,6 +14,8 @@ export type DiaryEntryBlock =
 
 export type DiaryEntry = {
   id: string;
+  /** USER account that owns this generated diary entry. */
+  userIdentityId: string;
   characterId: string;
   characterName: string;
   title: string;
@@ -29,6 +31,8 @@ export type DiaryEntry = {
 };
 
 export type DiaryEntryInput = {
+  /** Defaults to the currently active USER account. */
+  userIdentityId?: string;
   characterId: string;
   characterName: string;
   title: string;

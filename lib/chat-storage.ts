@@ -243,6 +243,8 @@ export type ChatMessage = {
         appTags?: string[];
         appHistoryText?: string;
         appHistoryRole?: ChatMessageRole;
+        /** Spectator-only backstage direction: affects generation but is not an in-world event. */
+        systemInstructionMode?: "director";
     };
     isTyping?: boolean; // temporary flag for UI rendering
     /**
@@ -341,6 +343,12 @@ export function isReadingDiscussMessage(msg: Pick<ChatMessage, "origin" | "media
 
 export function isSystemInstructionMessage(msg: Pick<ChatMessage, "role" | "mediaType">): boolean {
     return msg.role === "system" && msg.mediaType === "system_instruction";
+}
+
+export function isDirectorInstructionMessage(
+    msg: Pick<ChatMessage, "role" | "mediaType" | "mediaData">,
+): boolean {
+    return isSystemInstructionMessage(msg) && msg.mediaData?.systemInstructionMode === "director";
 }
 
 export function getChatMessagePreview(msg: ChatMessage): string {

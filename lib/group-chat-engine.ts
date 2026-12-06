@@ -1,7 +1,7 @@
 // lib/group-chat-engine.ts
 // Group chat engine: single API call for all characters.
 
-import { ChatSession, ChatMessage, loadChatAppSettings, createResponseBatchId, createResponseRoundId, createToolExecutionId, loadChatSessions, getLatestCharacterStateValues, isSessionStreamingEnabled } from "./chat-storage";
+import { ChatSession, ChatMessage, loadChatAppSettings, createResponseBatchId, createResponseRoundId, createToolExecutionId, loadChatSessions, getLatestCharacterStateValues, isDirectorInstructionMessage, isSessionStreamingEnabled } from "./chat-storage";
 import { extractTextToolDirectiveText } from "./text-tool-protocol";
 import type { ApiConfig, PresetConfig, RegexConfig } from "./settings-types";
 import { loadCharacters } from "./character-storage";
@@ -108,6 +108,17 @@ export function annotateGroupHistory(
     const charMap = new Map(chars.map(c => [c.id, c.name]));
 
     return messages.map(msg => {
+        if (isDirectorInstructionMessage(msg)) {
+            return {
+                ...msg,
+                content: [
+                    "<spectator_director_instruction>",
+                    "以下是世界之外的幕后导演指令。群内角色无法感知、看见或听见这条指令，也不得在台词、内心或叙述中提及它；只需自然执行其剧情调度意图。",
+                    msg.content,
+                    "</spectator_director_instruction>",
+                ].join("\n"),
+            };
+        }
         if (msg.role === "system") return msg;
 
         let senderName: string;

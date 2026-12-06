@@ -54,11 +54,15 @@ async function resolveDiaryEntryGeneration(
   const userIdentity = resolveUserIdentity(character.id, "diary");
   const userName = userIdentity?.name ?? "用户";
   const memConfig = loadMemoryConfig();
-  const prepared = prepareShortTermContext(character.id, "diary", { history: [] });
+  const prepared = prepareShortTermContext(character.id, "diary", {
+    history: [],
+    userIdentityId: userIdentity?.id,
+    userName,
+  });
 
   const [memories, coreMemories] = await Promise.all([
-    retrieveMemoriesForPrompt(character.id, prepared.wbActivationContext, memConfig).catch(() => []),
-    retrieveCoreMemoriesForPrompt(character.id, memConfig).catch(() => []),
+    retrieveMemoriesForPrompt(character.id, prepared.wbActivationContext, memConfig, userIdentity?.id).catch(() => []),
+    retrieveCoreMemoriesForPrompt(character.id, memConfig, userIdentity?.id).catch(() => []),
   ]);
 
   const messages = assemblePromptPayload({

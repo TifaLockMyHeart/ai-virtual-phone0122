@@ -563,11 +563,11 @@ function MemoryWriteRequestCard({
     );
 }
 
-function SystemInstructionCard({ content }: { content: string }) {
+function SystemInstructionCard({ content, director = false }: { content: string; director?: boolean }) {
     return (
         <>
             <div className="chat-system-instruction-head">
-                <span className="chat-system-instruction-title">系统指令</span>
+                <span className="chat-system-instruction-title">{director ? "幕后导演" : "系统指令"}</span>
             </div>
             <div className="chat-system-instruction-body">{content}</div>
         </>
@@ -732,7 +732,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
         [isGroup, stickerCharacterIds, characterId],
     );
     const suggestEnabled = !inputLocked && !panelOpen && !suggestClosed && inputText.trim().length > 0;
-    const plusMenuItems = [
+    const standardPlusMenuItems = [
         ...(!isGroup ? [{ icon: <MessageSquareDashed size={22} strokeWidth={1.5} color="var(--c-text)" />, label: "让TA现在找我", onClick: onManualProactive }] : []),
         { icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" /></svg>, label: "照片墙", onClick: () => onOpenRichModal("photo") },
         { icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2" /><line x1="7" y1="8" x2="17" y2="8" /><line x1="7" y1="12" x2="14" y2="12" /><line x1="7" y1="16" x2="11" y2="16" /></svg>, label: "文字图片", onClick: () => onOpenRichModal("text_photo") },
@@ -753,6 +753,13 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
             onClick: () => onOpenCustomPlusAction(action),
         })),
     ];
+    const plusMenuItems = isSpectator
+        ? [{
+            icon: <AlertCircle size={22} strokeWidth={1.5} color="var(--c-text)" />,
+            label: "幕后导演",
+            onClick: () => onOpenRichModal("system_instruction"),
+        }]
+        : standardPlusMenuItems;
 
     return (
         <div className="chat-input-bar chat-room-main-pane flex flex-col" data-ui="input">
@@ -850,7 +857,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                 <button onClick={onToggleStickerPanel} disabled={inputLocked} className="ui-bare-btn text-[var(--c-text)]" style={inputLocked ? { opacity: 0.35 } : undefined}>
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z" /><polyline points="14 3 14 8 21 8" /><path d="M8 13h0" /><path d="M16 13h0" /><path d="M10 17c.5.3 1.2.5 2 .5s1.5-.2 2-.5" /></svg>
                 </button>
-                <button onClick={onTogglePlusMenu} disabled={inputLocked} className="ui-bare-btn text-[var(--c-text)]" style={inputLocked ? { opacity: 0.35 } : undefined}>
+                <button onClick={onTogglePlusMenu} disabled={inputLocked && !isSpectator} className="ui-bare-btn text-[var(--c-text)]" style={inputLocked && !isSpectator ? { opacity: 0.35 } : undefined}>
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="16" /><line x1="8" y1="12" x2="16" y2="12" /></svg>
                 </button>
                 <button
@@ -3592,6 +3599,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             role: "system",
             content: trimmed,
             mediaType: "system_instruction",
+            ...(session.isSpectator ? { mediaData: { systemInstructionMode: "director" as const } } : {}),
         });
         setMessages(prev => [...prev, newMsg]);
         setPendingGenerate(true);
@@ -6095,7 +6103,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                         {...(activeMessageId === msg.id ? { "data-active": "" } : {})}
                                     >
                                         {isSystemInstruction ? (
-                                            <SystemInstructionCard content={msg.content} />
+                                            <SystemInstructionCard content={msg.content} director={msg.mediaData?.systemInstructionMode === "director"} />
                                         ) : msg.mediaType === "memory_write_request" ? (
                                             <MemoryWriteRequestCard
                                                 msg={msg}
@@ -6688,6 +6696,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             )}
             {richModal === "system_instruction" && (
                 <SystemInstructionModal
+                    title={session.isSpectator ? "幕后导演指令" : undefined}
+                    description={session.isSpectator ? "只用于调度群内剧情。角色不会看见、听见或在台词与内心中提及这条指令。" : undefined}
                     onSend={(text) => {
                         const sent = sendSystemInstruction(text);
                         if (sent) setRichModal(null);
