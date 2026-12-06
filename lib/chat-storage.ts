@@ -607,13 +607,30 @@ function resolveStoredChatUserIdentityId(
 function chatAccountKey(characterId: string, userIdentityId: string): string {
     return `${userIdentityId}${ACCOUNT_KEY_SEPARATOR}${characterId}`;
 }
+
+/** Resolve the stable USER owner of an existing chat session. */
+export function resolveChatSessionUserIdentityId(session: ChatSession): string {
+    return resolveStoredChatUserIdentityId(
+        session.userIdentityId,
+        session.isGroup ? undefined : session.contactId,
+        session.isGroup ? "group_chat" : "chat",
+    );
+}
+
+/** Match a session against an explicit USER instead of the mutable current binding. */
+export function isChatSessionOwnedByUserIdentity(
+    session: ChatSession,
+    userIdentityId: string | undefined,
+): boolean {
+    if (!userIdentityId) return isChatSessionActiveForCurrentBinding(session);
+    return resolveChatSessionUserIdentityId(session) === userIdentityId;
+}
+
 export function isChatSessionActiveForCurrentBinding(session: ChatSession): boolean {
-    if (session.isGroup) {
-        return resolveStoredChatUserIdentityId(session.userIdentityId, undefined, "group_chat")
-            === resolveChatUserIdentityId(undefined, "group_chat");
-    }
-    return resolveStoredChatUserIdentityId(session.userIdentityId, session.contactId)
-        === resolveChatUserIdentityId(session.contactId);
+    return resolveChatSessionUserIdentityId(session) === resolveChatUserIdentityId(
+        session.isGroup ? undefined : session.contactId,
+        session.isGroup ? "group_chat" : "chat",
+    );
 }
 
 function parseIsoTime(value: string | undefined): number {

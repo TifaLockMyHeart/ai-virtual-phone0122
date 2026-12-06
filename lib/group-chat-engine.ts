@@ -49,6 +49,7 @@ import {
     loadPresets,
     loadWorldBooks,
     loadRegexes,
+    loadUserIdentities,
     resolveUserIdentity,
 } from "./settings-storage";
 import {
@@ -257,6 +258,7 @@ function scheduleGroupMemorySummarization(
     chars: ReturnType<typeof loadCharacters>,
     history: ChatMessage[],
     replyCount: number,
+    userIdentityId?: string,
 ): void {
     const lastMessage = history[history.length - 1];
     const userEventCount = lastMessage?.role === "user" ? 1 : 0;
@@ -269,10 +271,10 @@ function scheduleGroupMemorySummarization(
         if (!character) continue;
 
         for (let i = 0; i < totalNewEvents; i++) {
-            incrementEventCounter(characterId);
+            incrementEventCounter(characterId, userIdentityId);
         }
 
-        maybeRunSummarization(characterId, character.name)
+        maybeRunSummarization(characterId, character.name, userIdentityId)
             .catch(err => console.warn("[GroupChat] Memory counter/summarization failed:", err));
     }
 }
@@ -320,7 +322,11 @@ async function buildGroupChatPromptMessages(
         ? []
         : (activeSlot.regexIds || []).map(id => allRegexes.find(r => r.id === id)).filter(Boolean) as typeof allRegexes;
 
-    const userIdentity = resolveUserIdentity(undefined, "group_chat");
+    const boundUserIdentity = resolveUserIdentity(undefined, "group_chat");
+    const userIdentityId = session.userIdentityId || boundUserIdentity?.id;
+    const userIdentity = userIdentityId
+        ? loadUserIdentities().find(identity => identity.id === userIdentityId) ?? null
+        : boundUserIdentity;
     const userName = userIdentity?.name ?? "用户";
     const baseAppTags = options?.appTags ?? ["group_chat", "text"];
     // 围观群：追加 spectator tag 激活围观语境条目（tags 子集过滤，老条目不受影响）。
@@ -348,6 +354,7 @@ async function buildGroupChatPromptMessages(
             : (charSlot.worldBookIds || []).map(id => allWorldBooks.find(w => w.id === id)).filter(Boolean) as typeof allWorldBooks;
         const { wbActivationContext } = prepareShortTermContext(charId, "group_chat", {
             userName,
+            userIdentityId,
             excludeGroupSessionId: isOfflineMode ? undefined : session.id,
             excludeOfflineSessionId: options?.excludeOfflineSessionId,
             promptTimestampOptions: getPromptTimestampOptionsForTimeContext(memberTimeContext),
@@ -355,8 +362,8 @@ async function buildGroupChatPromptMessages(
         let coreMemories = "", longTermMemories = "";
         try {
             const [coreResults, results] = await Promise.all([
-                retrieveCoreMemoriesForPrompt(charId, memConfig),
-                retrieveMemoriesForPrompt(charId, wbActivationContext, memConfig),
+                retrieveCoreMemoriesForPrompt(charId, memConfig, userIdentityId),
+                retrieveMemoriesForPrompt(charId, wbActivationContext, memConfig, userIdentityId),
             ]);
             coreMemories = formatCoreMemories(coreResults);
             longTermMemories = formatLongTermMemories(results);
@@ -368,7 +375,7 @@ async function buildGroupChatPromptMessages(
             currentSchedule,
             coreMemories,
             longTermMemories,
-            currentStateValues: getLatestCharacterStateValues(charId),
+            currentStateValues: getLatestCharacterStateValues(charId, { userIdentityId }),
         };
     });
 
@@ -394,6 +401,7 @@ async function buildGroupChatPromptMessages(
         unifiedRecentItems,
     } = prepareGroupShortTermContext(participantIds, annotatedHistory, {
         userName,
+        userIdentityId,
         excludeGroupSessionId: isOfflineMode ? undefined : session.id,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
         includeNativeToolHistory: usesNativeActions,
@@ -1084,7 +1092,13 @@ export async function generateGroupChatCompletion(
     }
 
     if (!options?.skipMemorySummarization) {
-        scheduleGroupMemorySummarization(participantIds, chars, history, finalResults.length);
+        scheduleGroupMemorySummarization(
+            participantIds,
+            chars,
+            history,
+            finalResults.length,
+            session.userIdentityId || resolveUserIdentity(undefined, "group_chat")?.id,
+        );
     }
 
     return finalResults;

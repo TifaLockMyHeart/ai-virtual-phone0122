@@ -3,7 +3,7 @@
 // a unified timeline. Replaces the old ShortTermEvent IndexedDB approach.
 // Used by: memory-bank-page (UI display), memory-summarizer (summarization input).
 
-import { findChatSessionForCharacter, isChatSessionActiveForCurrentBinding, isReadingDiscussMessage, isSystemInstructionMessage, loadChatSessions, loadChatMessages, type ChatMessage } from "./chat-storage";
+import { findChatSessionForCharacter, isChatSessionOwnedByUserIdentity, isReadingDiscussMessage, isSystemInstructionMessage, loadChatSessions, loadChatMessages, type ChatMessage } from "./chat-storage";
 import { buildGroupAdminBracketText } from "./group-admin";
 import { loadMomentPosts, loadMomentComments } from "./moments-storage";
 import { resolveMomentUserIdentity } from "./moment-user-identity";
@@ -194,7 +194,9 @@ export function loadNativeTimeline(
     // Include direct chat session AND group sessions where this character participates
     const session = findChatSessionForCharacter(characterId, activeUserIdentity?.id);
     const groupSessions = sessions.filter(s =>
-        s.isGroup && isChatSessionActiveForCurrentBinding(s) && s.participantIds?.includes(characterId)
+        s.isGroup
+        && isChatSessionOwnedByUserIdentity(s, activeUserIdentity?.id)
+        && s.participantIds?.includes(characterId)
     );
 
     // Process group sessions
@@ -1338,6 +1340,8 @@ export function prepareGroupShortTermContext(
     history: ChatMessage[],
     options?: {
         userName?: string;
+        /** USER account pinned to the group session. */
+        userIdentityId?: string;
         excludeGroupSessionId?: string;
         excludeOfflineSessionId?: string;
         includeNativeToolHistory?: boolean;
@@ -1359,6 +1363,7 @@ export function prepareGroupShortTermContext(
     for (const characterId of uniqueCharacterIds) {
         let timeline = loadNativeTimeline(characterId, {
             userName: options?.userName,
+            userIdentityId: options?.userIdentityId,
             appId: "group_chat",
             excludeOfflineSessionId: options?.excludeOfflineSessionId,
             timeAware,
