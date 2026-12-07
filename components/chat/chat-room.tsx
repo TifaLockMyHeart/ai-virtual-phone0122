@@ -4637,7 +4637,12 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         if (originalMessage?.mediaType === "audio") {
             // 语音条的显示文字和 AI 上下文都读 mediaData.label，改 content 不生效；
             // synthesizedFromText 保留旧值，AI 语音会因文字不一致自动重新合成
-            const nextMediaData = { ...originalMessage.mediaData, label: nextContent };
+            const nextMediaData = {
+                ...originalMessage.mediaData,
+                label: nextContent,
+                // 手动编辑的是可见台词，旧演绎脚本不能继续控制新文本。
+                voiceSynthesisText: nextContent,
+            };
             updateMessageMediaData(editingMessageId, nextMediaData);
             setMessages(prev => prev.map(m => m.id === editingMessageId ? { ...m, mediaData: nextMediaData } : m));
         } else {

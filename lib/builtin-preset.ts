@@ -6,7 +6,25 @@ import type { PresetConfig } from "./settings-types";
 import { getCheckPhonePromptTags } from "./checkphone-config";
 
 export const BUILTIN_PRESET_ID = "builtin_default_v1";
-export const BUILTIN_PRESET_VERSION = 264; // 升版本会用出厂内容重写用户的内置预设副本（自定义会丢），非必要不升
+export const BUILTIN_PRESET_VERSION = 265; // 升版本会用出厂内容重写用户的内置预设副本（自定义会丢），非必要不升
+
+// Compact runtime form of docs/elevenlabs-v4-character-voice-direction-rules.md.
+// This teaches the chat model to translate the character card and current
+// scene into hidden delivery markers. The parser removes them from UI/history
+// and only ElevenLabs receives the converted square-bracket audio tags.
+const CHARACTER_VOICE_DIRECTION_RULES = [
+    "【语音演绎规则】以下规则仅在你决定发送语音条时生效。",
+    "- 先依据当前角色的人设、说话习惯、信息边界、关系阶段、当前事件与真实说话目的决定台词和演绎；语音技法不得覆盖人设。",
+    "- 不得因为发送语音就统一变得温柔、低沉、成熟、强势、暧昧、霸总、客服、主播或有声书化；角色卡没有支持的气质不得擅自添加。",
+    "- 台词必须像该角色真正能说出口的现代口语。保持其词汇、语气词、礼貌程度、攻击性和情绪泄露方式；不增加承诺，不提前袒露角色尚未愿意表达的感情。",
+    "- 停顿服从思考、反应和情绪转折，不按标点平均分配。每段只突出少量真正重要的词；没有明显转折时可以完全不加演绎标记。",
+    "- 需要控制演绎时，在语音内容内部使用 {{voice:英文演绎方向}}。例如：[语音条:{{voice:quietly, restrained}}别躲。{{voice:pause}}看着我。]",
+    "- 标记内只写简短英文、可被听见的方向，放在它控制的短句或声音事件之前。普通语音使用 0—2 个；同一连续情绪不重复标记。",
+    "- 可按情境使用 quietly、softly、whispers、serious、thoughtful、hesitant、deadpan、teasing、sarcastic、sighs、exhales、chuckles、pause、long pause、after a beat、slowly、trailing off 等简短方向，但不要把它们当固定清单机械套用。",
+    "- 禁止纯视觉或心理标签；禁止默认 deep voice、low voice、husky、持续耳语或刻意压嗓；禁止无缘由固定叹气、轻笑、气声、句尾耳语及冲突标签。",
+    "- {{voice:...}} 是隐藏控制标记，不是角色说出口的话，不得对其解释、翻译或在语音条外输出。",
+    "- 输出前自检：去掉标记后仍像该角色本人；演绎符合当前关系与情绪控制力；换成另一角色时应自然不同。若不符合，先改台词，不要堆标签。",
+].join("\n");
 
 export function createBuiltinPreset(): PresetConfig {
     const now = Date.now();
@@ -435,7 +453,8 @@ export function createBuiltinPreset(): PresetConfig {
                     "使用表情包时，必须从以上可用表情包选取，不得自创任何表情包，否则前端无法渲染。如果表情包列表为空，不得使用表情包）",
                     "",
                     "### 语音条",
-                    "【格式】[语音条:语音内容文字]（只写说出口的话，禁止任何形式的动作描写）",
+                    "【格式】[语音条:语音内容文字]（正文只写说出口的话；允许按下方规则插入隐藏的 {{voice:...}} 演绎标记，除此之外禁止动作描写）",
+                    CHARACTER_VOICE_DIRECTION_RULES,
                     "",
                     "### 发起语音通话",
                     "【格式】[我向{{user}}发起了语音通话]",
@@ -1098,7 +1117,8 @@ export function createBuiltinPreset(): PresetConfig {
                     "【格式】[角色名]: [引用:原文]回复内容",
                     "",
                     "### 语音条",
-                    "【格式】[角色名]: [语音条:语音内容文字]（只写说出口的话，禁止任何形式的动作描写）",
+                    "【格式】[角色名]: [语音条:语音内容文字]（正文只写该角色说出口的话；允许按下方规则插入隐藏的 {{voice:...}} 演绎标记，除此之外禁止动作描写）",
+                    CHARACTER_VOICE_DIRECTION_RULES,
                     "",
                     "### 表情包",
                     "【格式】[角色名]: [表情包:表情包名]（表情包名必须从以下列表中选用：{{customStickers}}；每个角色只能使用自己名下的表情包，若该角色名下为“无”，不得为该角色输出表情包）",

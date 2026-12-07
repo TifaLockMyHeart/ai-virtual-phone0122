@@ -14,6 +14,7 @@ import type { StateValue } from "./chat-storage";
 import { parseStateValues, mergeStateValues } from "./state-value-parser";
 import { stripActionShells } from "./action-parser";
 import { stripTextToolDirectives } from "./text-tool-protocol";
+import { parseVoiceDirectionText } from "./voice-direction";
 import {
     formatCustomAppDirectiveSummary,
     getCustomAppDirectiveSyntaxHead,
@@ -252,11 +253,19 @@ const RICH_PATTERNS: {
     {
         // [语音条:文字内容] — voice message
         regex: new RegExp(`\\[语音条${C}([^\\]]+)\\]`),
-        build: (m) => ({
-            content: "",
-            mediaType: "audio" as const,
-            mediaData: { label: m[1].trim() },
-        }),
+        build: (m) => {
+            const voice = parseVoiceDirectionText(m[1].trim());
+            return {
+                content: "",
+                mediaType: "audio" as const,
+                mediaData: {
+                    label: voice.displayText,
+                    // Always store a synthesis script, even when it is plain
+                    // text, so reparsing/regeneration cannot retain stale tags.
+                    voiceSynthesisText: voice.elevenLabsText,
+                },
+            };
+        },
     },
     {
         regex: /\[我向[^\]]+发起了语音通话\]/,

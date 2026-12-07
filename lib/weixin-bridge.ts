@@ -10,6 +10,7 @@ import { loadMediaBlob, isMediaStoreRef } from "./media-cache-storage";
 import { parseAIResponse, type ParsedMessagePart } from "./rich-message-parser";
 import { getStatusRegionConfig, isCustomStatusRegionActive } from "./chat-status-region";
 import { splitBilingualText } from "./bilingual-text";
+import { supportsElevenLabsAudioTags } from "./voice-direction";
 import { resolveVoiceConfig, synthesizeSpeech } from "./tts-service";
 import { formatShoppingPaymentRequestHistory } from "./shopping-payment-request";
 
@@ -769,6 +770,8 @@ async function partToWeixinOutgoing(part: ParsedMessagePart, charName: string, c
     if (part.mediaType === "audio") {
         const transcript = getVoiceTranscript(part);
         const speechText = getVoiceSpeechText(transcript);
+        const directedTranscript = cleanText(part.mediaData?.voiceSynthesisText) || speechText;
+        const directedSpeechText = getVoiceSpeechText(directedTranscript);
         const fallbackDuration = typeof part.mediaData?.voiceDuration === "number"
             ? Math.max(1, Math.ceil(part.mediaData.voiceDuration))
             : estimateVoiceDuration(speechText || transcript);
@@ -776,7 +779,10 @@ async function partToWeixinOutgoing(part: ParsedMessagePart, charName: string, c
         const voiceConfig = resolveVoiceConfig(characterId, "chat");
         if (voiceConfig?.enableTTS) {
             try {
-                const audioBlob = await synthesizeSpeech(speechText || transcript, voiceConfig);
+                const synthesisText = voiceConfig.provider === "ElevenLabs" && supportsElevenLabsAudioTags(voiceConfig.model)
+                    ? (directedSpeechText || speechText || transcript)
+                    : (speechText || transcript);
+                const audioBlob = await synthesizeSpeech(synthesisText, voiceConfig);
                 if (audioBlob) {
                     const [audioDataUrl, audioDuration] = await Promise.all([
                         blobToAudioDataUrl(audioBlob),

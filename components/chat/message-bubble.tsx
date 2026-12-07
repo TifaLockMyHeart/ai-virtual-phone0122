@@ -2276,14 +2276,25 @@ function XiaohongshuShareBubble({ msg }: { msg: ChatMessage }) {
 // 计费还留下点不动的死气泡（用户实报），点击触发 + 全局去重从根上断掉。
 const _voiceSynthInFlight = new Map<string, Promise<string>>();
 
-function synthesizeVoiceForMessage(msgId: string, characterId: string, speechText: string): Promise<string> {
+function synthesizeVoiceForMessage(
+    msgId: string,
+    characterId: string,
+    speechText: string,
+    elevenLabsText: string,
+): Promise<string> {
     const existing = _voiceSynthInFlight.get(msgId);
     if (existing) return existing;
     const task = (async () => {
         const { resolveVoiceConfig, synthesizeSpeech } = await import("@/lib/tts-service");
+        const { supportsElevenLabsAudioTags } = await import("@/lib/voice-direction");
         const vc = resolveVoiceConfig(characterId);
         if (!vc) throw new Error("未绑定语音配置");
-        const blob = await synthesizeSpeech(speechText, vc);
+        // Only ElevenLabs v3/v4 understands square-bracket audio tags. Other
+        // providers receive the clean transcript so they never read tags aloud.
+        const synthesisText = vc.provider === "ElevenLabs" && supportsElevenLabsAudioTags(vc.model)
+            ? elevenLabsText
+            : speechText;
+        const blob = await synthesizeSpeech(synthesisText, vc);
         if (!blob) throw new Error("合成失败");
         const dataUrl = await new Promise<string>((resolve, reject) => {
             const reader = new FileReader();
@@ -2293,7 +2304,9 @@ function synthesizeVoiceForMessage(msgId: string, characterId: string, speechTex
         });
         // 直接落库（不依赖会话缓存）——合成一次的音频永久保存，绝不重复计费
         const { persistMessageVoiceAudio } = await import("@/lib/chat-storage");
-        await persistMessageVoiceAudio(msgId, dataUrl, speechText);
+        // Cache against the semantic directed script. This remains stable even
+        // when a provider that cannot consume tags falls back to clean speech.
+        await persistMessageVoiceAudio(msgId, dataUrl, elevenLabsText);
         return dataUrl;
     })();
     _voiceSynthInFlight.set(msgId, task);
@@ -2311,8 +2324,13 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
     const text = msg.mediaData?.label || "语音消息";
     const bilingual = splitBilingualText(text);
     const speechText = bilingual?.original || text;
+    const directedText = msg.mediaData?.voiceSynthesisText || speechText;
+    const directedBilingual = splitBilingualText(directedText);
+    const elevenLabsText = directedBilingual?.original || directedText;
     const synthesizedFromText = msg.mediaData?.synthesizedFromText;
-    const needsResynthesis = msg.role !== "user" && synthesizedFromText !== speechText;
+    // The provider is resolved only when the user taps. Comparing against the
+    // directed script guarantees that adding/changing tags invalidates old audio.
+    const needsResynthesis = msg.role !== "user" && synthesizedFromText !== elevenLabsText;
     const duration = msg.mediaData?.voiceDuration || Math.max(2, Math.ceil(speechText.length / 4));
 
     const playSrc = (src: string) => {
@@ -2353,9 +2371,9 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
         }
         setSynthesizing(true);
         setSynthFailed(false);
-        synthesizeVoiceForMessage(msg.id, characterId, speechText)
+        synthesizeVoiceForMessage(msg.id, characterId, speechText, elevenLabsText)
             .then((dataUrl) => {
-                if (onUpdate) onUpdate({ ...msg, mediaUrl: dataUrl, mediaData: { ...msg.mediaData, synthesizedFromText: speechText } });
+                if (onUpdate) onUpdate({ ...msg, mediaUrl: dataUrl, mediaData: { ...msg.mediaData, synthesizedFromText: elevenLabsText } });
                 if (!mountedRef.current) return;
                 setSynthesizing(false);
                 playSrc(dataUrl);

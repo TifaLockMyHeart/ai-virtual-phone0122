@@ -205,6 +205,7 @@ export type ChatMessage = {
         xiaohongshuTone?: string;
         callDuration?: string;    // 通话时长（如 05:23）
         voiceDuration?: number;   // 语音条时长（秒）
+        voiceSynthesisText?: string; // 仅供 TTS 的演绎脚本；气泡/历史仍使用 label
         synthesizedFromText?: string; // 语音条当前音频对应的合成文本
         memoryContent?: string;   // 记忆写入内容
         memoryReason?: string;    // 记忆写入原因
