@@ -2408,7 +2408,11 @@ export function getLatestCharacterStateValues(
     // 整组回退到锚点，而不是把一次重估当成真实关系变化。
     if (latest.source === "message") {
         const latestAt = getMessageTimeValue(latest);
-        const continuityAnchor = candidates.slice(1, 7).find(candidate => {
+        // A user may already have exchanged several rounds before noticing the
+        // reset. Search the whole recent episode rather than only the nearest
+        // six snapshots, while keeping a hard count/time boundary so an old
+        // unrelated status-free message can never become today's anchor.
+        const continuityAnchor = candidates.slice(1, 81).find(candidate => {
             if (candidate.source !== "message") return false;
             if (!Array.isArray(candidate.freshStateValues) || candidate.freshStateValues.length !== 0) return false;
             const age = latestAt - getMessageTimeValue(candidate);
