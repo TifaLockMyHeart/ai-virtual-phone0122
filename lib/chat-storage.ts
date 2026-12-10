@@ -2377,6 +2377,8 @@ export function getLatestCharacterStateValues(
             id: msg.id,
             createdAt: msg.createdAt,
             stateValues: msg.stateValues || [],
+            source: "message" as const,
+            freshStateValues: msg.freshStateValues,
         }));
 
     const eventCandidates = loadRelationshipEventSnapshotsForCharacter(characterId, targetUserIdentityId)
@@ -2385,6 +2387,8 @@ export function getLatestCharacterStateValues(
             id: event.id,
             createdAt: event.occurredAt,
             stateValues: event.stateValues,
+            source: "event" as const,
+            freshStateValues: undefined,
         }));
 
     const candidates = [...messageCandidates, ...eventCandidates].sort((a, b) => {
@@ -2393,5 +2397,32 @@ export function getLatestCharacterStateValues(
         return b.id.localeCompare(a.id);
     });
 
-    return candidates[0]?.stateValues || [];
+    const latest = candidates[0];
+    if (!latest) return [];
+
+    // 朋友圈引擎可以直接投递一条没有原生状态栏的私聊。这样的消息会
+    // 明确保存 freshStateValues=[]，同时把当时的可信关系快照向前携带。
+    // 旧代码随后生成正常回复时偶尔按可变的当前绑定读取状态，导致修复
+    // 模型把关系从头估算（例如 47 突然变成 23）。保留最近的无状态主动
+    // 消息作为连续性锚点：若紧接着的若干快照出现不可能的一次性大跳，
+    // 整组回退到锚点，而不是把一次重估当成真实关系变化。
+    if (latest.source === "message") {
+        const latestAt = getMessageTimeValue(latest);
+        const continuityAnchor = candidates.slice(1, 7).find(candidate => {
+            if (candidate.source !== "message") return false;
+            if (!Array.isArray(candidate.freshStateValues) || candidate.freshStateValues.length !== 0) return false;
+            const age = latestAt - getMessageTimeValue(candidate);
+            return age >= 0 && age <= 24 * 60 * 60 * 1000;
+        });
+        if (continuityAnchor) {
+            const anchorByName = new Map(continuityAnchor.stateValues.map(item => [item.name, item.value]));
+            const hasResetLikeJump = latest.stateValues.some(item => {
+                const previous = anchorByName.get(item.name);
+                return typeof previous === "number" && Math.abs(item.value - previous) > 15;
+            });
+            if (hasResetLikeJump) return continuityAnchor.stateValues;
+        }
+    }
+
+    return latest.stateValues;
 }

@@ -2300,7 +2300,9 @@ async function generateNativeChatCompletion(
                     character,
                     config,
                     history,
-                    previousState: getLatestCharacterStateValues(character.id),
+                    previousState: getLatestCharacterStateValues(character.id, {
+                        userIdentityId: userIdentity?.id || session.userIdentityId,
+                    }),
                     signal: options?.signal,
                 });
                 throwIfAborted(options?.signal);
@@ -2905,7 +2907,9 @@ async function generateChatCompletionCore(
                     character,
                     config,
                     history,
-                    previousState: getLatestCharacterStateValues(character.id),
+                    previousState: getLatestCharacterStateValues(character.id, {
+                        userIdentityId: userIdentity?.id || session.userIdentityId,
+                    }),
                     signal: options?.signal,
                 });
                 throwIfAborted(options?.signal);
@@ -3114,7 +3118,9 @@ async function generateChatCompletionCore(
                             character,
                             config,
                             history,
-                            previousState: getLatestCharacterStateValues(character.id),
+                            previousState: getLatestCharacterStateValues(character.id, {
+                                userIdentityId: userIdentity?.id || session.userIdentityId,
+                            }),
                             signal: options?.signal,
                         });
                         throwIfAborted(options?.signal);
