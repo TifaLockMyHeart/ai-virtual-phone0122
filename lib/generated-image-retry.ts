@@ -4,6 +4,8 @@ import { generatedImageFilename, generateImageFromConfiguredApi } from "./image-
 import { updateMomentPost } from "./moments-storage";
 import type { MomentPost } from "./moments-types";
 import { loadImageGenerationSettings } from "./settings-storage";
+import { loadCharacters } from "./character-storage";
+import { buildMomentPhotoGenerationDescription } from "./moment-photo-intent";
 
 function errorToMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -174,8 +176,16 @@ export async function retryMomentGeneratedPhoto(
     dispatchMomentsUpdated();
 
     try {
-        const generated = await generateImageFromConfiguredApi({
+        const characterName = post.authorType === "character"
+            ? loadCharacters().find(character => character.id === post.authorId)?.name
+            : undefined;
+        const generationDescription = buildMomentPhotoGenerationDescription({
             description,
+            useReferenceImage: effectiveUseReference,
+            characterName,
+        });
+        const generated = await generateImageFromConfiguredApi({
+            description: generationDescription,
             characterId: post.authorType === "character" ? post.authorId : undefined,
             useReferenceImage: effectiveUseReference,
         });

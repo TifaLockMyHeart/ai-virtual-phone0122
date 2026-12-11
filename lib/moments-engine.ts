@@ -55,7 +55,11 @@ import { bgSetInterval } from "./bg-timer";
 import { sendBrowserNotification } from "./browser-notification";
 import { buildTwoLevelMomentThreads } from "./moments-comment-threading";
 import { DEFAULT_MOMENTS_BILINGUAL_PROMPT, resolveBilingualPrompt } from "./bilingual-prompt-defaults";
-import { generateImageFromConfiguredApi } from "./image-generation-service";
+import { generateImageFromConfiguredApi, hasCharacterReferenceImage } from "./image-generation-service";
+import {
+    buildMomentPhotoGenerationDescription,
+    resolveAutomaticMomentPhotoReference,
+} from "./moment-photo-intent";
 import { isAbortError, throwIfAborted } from "./abort-utils";
 import { getChatImageFromIndexedDB, saveChatImageToIndexedDB } from "./chat-asset-storage";
 import {
@@ -368,7 +372,10 @@ async function triggerAIPost(characterId: string): Promise<void> {
                 .catch(err => console.warn("[Moments] Action dispatch failed:", err));
         }
 
-        const parsed = parseMomentPostResponse(postText);
+        const parsed = parseMomentPostResponse(postText, {
+            characterName: character.name,
+            hasReferenceImage: hasCharacterReferenceImage(characterId),
+        });
         if (!parsed) return;
 
         // 内容去重：生图前先判重，命中直接丢弃（防止同一内容经多路径重复入库）
@@ -1181,7 +1188,10 @@ export function onUserComment(postId: string): void {
 
 // ── Response Parser ──
 
-export function parseMomentPostResponse(rawText: string): {
+export function parseMomentPostResponse(rawText: string, options?: {
+    characterName?: string;
+    hasReferenceImage?: boolean;
+}): {
     content: string;
     photoDescription?: string;
     photoUseReferenceImage?: boolean;
@@ -1194,11 +1204,19 @@ export function parseMomentPostResponse(rawText: string): {
     const photoDescription = explicitPhotoMatch
         ? explicitPhotoMatch[2].trim()
         : legacyPhotoMatch ? legacyPhotoMatch[1].trim() : undefined;
-    const photoUseReferenceImage = explicitPhotoMatch
+    const requestedUseReference = explicitPhotoMatch
         ? explicitPhotoMatch[1] === "使用参考图"
         : legacyPhotoMatch
             ? /(?:自拍|对镜拍|selfie)/i.test(photoDescription || "")
             : false;
+    const photoUseReferenceImage = photoDescription
+        ? resolveAutomaticMomentPhotoReference({
+            description: photoDescription,
+            requestedUseReference,
+            characterName: options?.characterName,
+            hasReferenceImage: options?.hasReferenceImage === true,
+        })
+        : false;
 
     const content = text
         .replace(/\[照片[:：]\s*(?:使用参考图|不使用参考图)\s*[:：]\s*[\s\S]*?\]/g, "")
@@ -1229,7 +1247,18 @@ export function attachMomentPhotoInBackground(
         let errorMessage: string | undefined;
         let aborted = false;
         try {
-            photoUrl = await generateMomentPhotoUrl(description, characterId, useReferenceImage, signal);
+            const character = loadCharacters().find(candidate => candidate.id === characterId);
+            const effectiveUseReference = resolveAutomaticMomentPhotoReference({
+                description,
+                requestedUseReference: useReferenceImage,
+                characterName: character?.name,
+                hasReferenceImage: hasCharacterReferenceImage(characterId),
+            });
+            // 修正旧预设/旧解析留下的错误标记，使重试弹窗默认值也与真实生成一致。
+            if (effectiveUseReference !== useReferenceImage) {
+                updateMomentPost(postId, { photoUseReferenceImage: effectiveUseReference });
+            }
+            photoUrl = await generateMomentPhotoUrl(description, characterId, effectiveUseReference, signal);
         } catch (error) {
             aborted = isAbortError(error);
             errorMessage = error instanceof Error ? error.message : String(error);
@@ -1259,8 +1288,14 @@ export async function generateMomentPhotoUrl(
 ): Promise<string | undefined> {
     try {
         throwIfAborted(signal);
-        const generated = await generateImageFromConfiguredApi({
+        const characterName = loadCharacters().find(character => character.id === characterId)?.name;
+        const generationDescription = buildMomentPhotoGenerationDescription({
             description,
+            useReferenceImage,
+            characterName,
+        });
+        const generated = await generateImageFromConfiguredApi({
+            description: generationDescription,
             characterId,
             useReferenceImage,
             signal,

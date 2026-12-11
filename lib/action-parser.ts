@@ -17,6 +17,7 @@ import { clearRequestsForCharacter, dispatchFriendRequestUpdated } from "./frien
 import { sendBrowserNotification } from "./browser-notification";
 import type { MomentPost, MomentComment } from "./moments-types";
 import { attachMomentPhotoInBackground, parseMomentPostResponse } from "./moments-engine";
+import { hasCharacterReferenceImage } from "./image-generation-service";
 import { isAbortError, throwIfAborted } from "./abort-utils";
 import { scheduleNpcReactionGeneration, scheduleRealCharacterReactions } from "./moments-reaction-scheduler";
 
@@ -288,7 +289,11 @@ function resolveActionCharacterName(action: ActionTag, context: ActionContext): 
 async function dispatchMomentsPost(action: ActionTag, context: ActionContext): Promise<void> {
     // Re-wrap content in [朋友圈]...[/朋友圈] so parseMomentPostResponse can parse it
     const wrapped = `[朋友圈]${action.content}[/朋友圈]`;
-    const parsed = parseMomentPostResponse(wrapped);
+    const actionCharacter = loadCharacters().find(character => character.id === context.characterId);
+    const parsed = parseMomentPostResponse(wrapped, {
+        characterName: actionCharacter?.name,
+        hasReferenceImage: hasCharacterReferenceImage(context.characterId),
+    });
     if (!parsed) {
         console.warn("[ActionParser] Failed to parse moments post content");
         return;

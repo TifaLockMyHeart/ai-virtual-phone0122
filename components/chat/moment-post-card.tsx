@@ -21,6 +21,7 @@ import { getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
 import { splitBilingualText } from "@/lib/bilingual-text";
 import { retryMomentGeneratedPhoto } from "@/lib/generated-image-retry";
 import { hasCharacterReferenceImage } from "@/lib/image-generation-service";
+import { momentPhotoDepictsPerson } from "@/lib/moment-photo-intent";
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
 import { Trash2, MoreHorizontal, MapPin, Heart, MessageCircle, Pencil } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui";
@@ -281,9 +282,13 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
         && Boolean(post.photoDescription?.trim());
     const openPhotoPromptEditor = useCallback(() => {
         const latestHasRef = hasCharacterReferenceImage(characterId);
+        const characterName = characterId ? getCharName(characterId) : undefined;
         setHasRef(latestHasRef);
         setPhotoPromptDraft(post.photoDescription?.trim() || "");
-        setPhotoUseReferenceDraft(latestHasRef && post.photoUseReferenceImage === true);
+        setPhotoUseReferenceDraft(latestHasRef && (
+            post.photoUseReferenceImage === true
+            || momentPhotoDepictsPerson(post.photoDescription || "", characterName)
+        ));
         setPhotoRetryError("");
         setShowPhotoPromptEditor(true);
     }, [characterId, post.photoDescription, post.photoUseReferenceImage]);
@@ -452,15 +457,20 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                 disabled={photoRegenerating}
                             />
                             {hasRef ? (
-                                <label className="chat-generated-image-prompt-check">
-                                    <input
-                                        type="checkbox"
-                                        checked={photoUseReferenceDraft}
-                                        disabled={photoRegenerating}
-                                        onChange={e => setPhotoUseReferenceDraft(e.target.checked)}
-                                    />
-                                    <span>使用角色参考图（角色出镜）</span>
-                                </label>
+                                <>
+                                    <label className="chat-generated-image-prompt-check">
+                                        <input
+                                            type="checkbox"
+                                            checked={photoUseReferenceDraft}
+                                            disabled={photoRegenerating}
+                                            onChange={e => setPhotoUseReferenceDraft(e.target.checked)}
+                                        />
+                                        <span>角色本人出镜（使用角色参考图）</span>
+                                    </label>
+                                    {!photoUseReferenceDraft && (
+                                        <div className="chat-generated-image-prompt-empty-hint">未勾选时按纯风景/静物生成，不会添加陌生人</div>
+                                    )}
+                                </>
                             ) : (
                                 <div className="chat-generated-image-prompt-empty-hint">该角色未配置参考图</div>
                             )}
