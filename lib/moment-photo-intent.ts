@@ -33,17 +33,26 @@ export function buildMomentPhotoGenerationDescription(params: {
     description: string;
     useReferenceImage: boolean;
     characterName?: string;
+    identityLabels?: string[];
 }): string {
     const description = params.description.trim();
+    return [description, buildPhotoGenerationHardConstraint(params)].join("\n");
+}
+
+/**
+ * 必须放在用户的全局生图固定提示词之后，防止“人像/自拍”风格词重新覆盖无人构图。
+ */
+export function buildPhotoGenerationHardConstraint(params: {
+    useReferenceImage: boolean;
+    characterName?: string;
+    identityLabels?: string[];
+}): string {
     if (params.useReferenceImage) {
-        const identity = params.characterName?.trim() || "发帖角色";
-        return [
-            description,
-            `【人物身份硬约束】画面中出镜人物是“${identity}”，必须严格依据所附角色参考图保持同一张脸、发型与身份辨识度；禁止替换成陌生人，禁止混脸。`,
-        ].join("\n");
+        const identities = (params.identityLabels || []).map(label => label.trim()).filter(Boolean);
+        const identity = identities.length > 0
+            ? identities.map(label => `“${label}”`).join("、")
+            : `“${params.characterName?.trim() || "发帖角色"}”`;
+        return `【人物身份硬约束｜最高优先级】画面中所有可辨识人物只能是${identity}，必须严格依据所附人物参考图分别保持同一张脸、发型与身份辨识度；禁止替换成陌生人，禁止新增无参考图人物，禁止交换或混合面孔。`;
     }
-    return [
-        description,
-        "【构图硬约束】生成纯风景或静物照片。画面中不得出现任何人物、人脸、人体、背影、身影或人形主体；不要擅自添加陌生人。",
-    ].join("\n");
+    return "【无人构图硬约束｜最高优先级】这是拍摄者从镜头后方拍到的第一视角画面，不是自拍。只生成纯风景、室内环境或静物。镜头前不得出现任何人物、人脸、头部、人体、手臂、背影、身影、倒影、剪影或人形主体，也不得擅自添加陌生人。The photographer stays entirely behind the camera. NO PEOPLE, NO PERSON, NO HUMAN, NO FACE, NO BODY, NOT A SELFIE.";
 }

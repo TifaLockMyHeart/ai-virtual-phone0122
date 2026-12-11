@@ -1222,17 +1222,22 @@ function GeneratedImagePromptDialog({
                         disabled={busy}
                     />
                     {hasReferenceImage ? (
-                        <label className="chat-generated-image-prompt-check">
-                            <input
-                                type="checkbox"
-                                checked={useReferenceImage}
-                                disabled={busy}
-                            onChange={e => onUseReferenceImageChange(e.target.checked)}
-                            />
-                            <span>{referenceLabel || "使用角色参考图（角色出镜）"}</span>
-                        </label>
+                        <>
+                            <label className="chat-generated-image-prompt-check">
+                                <input
+                                    type="checkbox"
+                                    checked={useReferenceImage}
+                                    disabled={busy}
+                                    onChange={e => onUseReferenceImageChange(e.target.checked)}
+                                />
+                                <span>{referenceLabel || "角色本人出镜（使用角色参考图）"}</span>
+                            </label>
+                            {!useReferenceImage && (
+                                <div className="chat-generated-image-prompt-empty-hint">未勾选时强制按纯风景/静物生成，不会添加任何人物</div>
+                            )}
+                        </>
                     ) : (
-                        <div className="chat-generated-image-prompt-empty-hint">该角色未配置参考图</div>
+                        <div className="chat-generated-image-prompt-empty-hint">未配置人物参考图，将强制按纯风景/静物生成</div>
                     )}
                     {error && <div className="chat-generated-image-retry-error">{error}</div>}
                 </div>

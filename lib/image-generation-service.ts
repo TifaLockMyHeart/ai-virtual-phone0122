@@ -729,6 +729,8 @@ export async function fetchNovelAiModels(apiKey: string): Promise<string[]> {
 
 export async function generateImageFromConfiguredApi(params: {
   description: string;
+  /** Always appended after the configured global prompt so it cannot be overridden by portrait/style defaults. */
+  hardConstraints?: string;
   characterId?: string;
   userIdentityId?: string;
   referenceImages?: Array<{ assetId: string; label?: string }>;
@@ -755,6 +757,7 @@ export async function generateImageFromConfiguredApi(params: {
     const positiveParts: string[] = [];
     if (activePreset.positivePrompt?.trim()) positiveParts.push(activePreset.positivePrompt.trim());
     if (description) positiveParts.push(description);
+    if (params.hardConstraints?.trim()) positiveParts.push(params.hardConstraints.trim());
     const fullPrompt = positiveParts.join(", ");
 
     const data = settings.requestMode === "direct"
@@ -805,7 +808,10 @@ export async function generateImageFromConfiguredApi(params: {
   const mapping = references.some(item => item.label?.trim())
     ? `\n\n【参考图人物映射】${references.map((item, index) => `参考图${index + 1}是${item.label?.trim() || `人物${index + 1}`}`).join("；")}。请严格保持每个人各自的脸部身份，不要交换、混合或复制人物面孔。`
     : "";
-  const prompt = mergePrompt(`${description}${mapping}`, openaiSettings.extraPrompt);
+  const prompt = [
+    mergePrompt(`${description}${mapping}`, openaiSettings.extraPrompt),
+    params.hardConstraints?.trim() || "",
+  ].filter(Boolean).join("\n\n");
 
   const data = openaiSettings.requestMode === "direct"
     ? await generateImageDirect({ settings: openaiSettings, prompt, referenceImageDataUrls, signal: params.signal })

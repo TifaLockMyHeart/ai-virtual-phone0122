@@ -57,7 +57,7 @@ import { buildTwoLevelMomentThreads } from "./moments-comment-threading";
 import { DEFAULT_MOMENTS_BILINGUAL_PROMPT, resolveBilingualPrompt } from "./bilingual-prompt-defaults";
 import { generateImageFromConfiguredApi, hasCharacterReferenceImage } from "./image-generation-service";
 import {
-    buildMomentPhotoGenerationDescription,
+    buildPhotoGenerationHardConstraint,
     resolveAutomaticMomentPhotoReference,
 } from "./moment-photo-intent";
 import { isAbortError, throwIfAborted } from "./abort-utils";
@@ -1289,13 +1289,13 @@ export async function generateMomentPhotoUrl(
     try {
         throwIfAborted(signal);
         const characterName = loadCharacters().find(character => character.id === characterId)?.name;
-        const generationDescription = buildMomentPhotoGenerationDescription({
-            description,
+        const hardConstraints = buildPhotoGenerationHardConstraint({
             useReferenceImage,
             characterName,
         });
         const generated = await generateImageFromConfiguredApi({
-            description: generationDescription,
+            description,
+            hardConstraints,
             characterId,
             useReferenceImage,
             signal,

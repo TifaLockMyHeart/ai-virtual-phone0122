@@ -5,7 +5,7 @@ import { updateMomentPost } from "./moments-storage";
 import type { MomentPost } from "./moments-types";
 import { loadImageGenerationSettings } from "./settings-storage";
 import { loadCharacters } from "./character-storage";
-import { buildMomentPhotoGenerationDescription } from "./moment-photo-intent";
+import { buildPhotoGenerationHardConstraint } from "./moment-photo-intent";
 
 function errorToMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -95,8 +95,17 @@ export async function generateAndApplyChatGeneratedImage(
         const explicitReferenceImages = effectiveUseReference
             ? resolveExplicitReferenceImages(message.mediaData?.imageReferenceTargets)
             : [];
+        const characterName = loadCharacters().find(character => character.id === characterId)?.name;
+        const identityLabels = effectiveUseReference
+            ? (message.mediaData?.imageReferenceTargets || []).map(target => target.label).filter(Boolean)
+            : [];
         const generated = await generateImageFromConfiguredApi({
             description,
+            hardConstraints: buildPhotoGenerationHardConstraint({
+                useReferenceImage: effectiveUseReference,
+                characterName,
+                identityLabels,
+            }),
             characterId,
             useReferenceImage: effectiveUseReference,
             referenceImages: explicitReferenceImages.length > 0 ? explicitReferenceImages : undefined,
@@ -179,13 +188,13 @@ export async function retryMomentGeneratedPhoto(
         const characterName = post.authorType === "character"
             ? loadCharacters().find(character => character.id === post.authorId)?.name
             : undefined;
-        const generationDescription = buildMomentPhotoGenerationDescription({
-            description,
+        const hardConstraints = buildPhotoGenerationHardConstraint({
             useReferenceImage: effectiveUseReference,
             characterName,
         });
         const generated = await generateImageFromConfiguredApi({
-            description: generationDescription,
+            description,
+            hardConstraints,
             characterId: post.authorType === "character" ? post.authorId : undefined,
             useReferenceImage: effectiveUseReference,
         });
