@@ -1075,10 +1075,10 @@ export function StoryApp({ onClose }: StoryAppProps) {
             </div>
             <div style={{ fontSize: "calc(11px*var(--app-text-scale,1))", marginTop: 6, lineHeight: 1.6, color: "var(--c-story-sub, rgba(95, 82, 61, 0.72))" }}>
               {currentSession.contextMode === "single"
-                ? "只读取本次指令，适合彼此独立的完整番外。"
+                ? "聊天与长期记忆照常读取；旧剧情读摘要，正文只读本次指令。"
                 : currentSession.contextMode === "full"
-                  ? "读取全部剧情历史；长篇积累后可能导致请求失败。"
-                  : "读取最近四轮剧情，适合连续番外与分段续写。"}
+                  ? "聊天与长期记忆照常读取，并读取全部剧情正文；长篇积累后可能失败。"
+                  : "聊天与长期记忆照常读取；旧剧情读摘要，最近四轮读取正文。"}
             </div>
           </div>
           <div style={{ padding: "10px 0", borderBottom: "1px solid var(--c-story-drawer-border, rgba(124, 104, 68, 0.08))" }}>

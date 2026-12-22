@@ -31,6 +31,8 @@ import { MacroEngine } from "./macro-engine";
 
 const DEFAULT_STORY_FOLD_TAGS = "think,thinking,summary";
 const DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS = "think,thinking";
+const MAX_PRIOR_STORY_SUMMARIES = 20;
+const MAX_PRIOR_STORY_SUMMARY_CHARS = 10_000;
 
 export type StoryGenerationResult = {
   rawText: string;
@@ -96,6 +98,53 @@ export function selectStoryContextHistory(
   const retainedUserTurns = contextMode === "single" ? 1 : 4;
   const firstRetainedUser = userIndices[Math.max(0, userIndices.length - retainedUserTurns)];
   return canonHistory.slice(firstRetainedUser);
+}
+
+function compactStorySummary(text: string, maxLength = 600): string {
+  const compact = text
+    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/[#>*_`-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!compact) return "";
+  return compact.length > maxLength ? `${compact.slice(0, maxLength)}…` : compact;
+}
+
+/**
+ * Keep continuity without resending every old long-form chapter. Summaries for
+ * turns whose full assistant output is already selected are omitted to avoid
+ * duplication. The newest summaries win when the compact budget is reached.
+ */
+export function buildPriorStorySummaryDigest(
+  history: StoryMessage[],
+  selectedHistory: StoryMessage[],
+  contextMode: StoryContextMode,
+): string {
+  if (contextMode === "full") return "";
+
+  const selectedIds = new Set(selectedHistory.map((message) => message.id));
+  const summaries: string[] = [];
+  let totalChars = 0;
+
+  for (let index = history.length - 1; index >= 0; index--) {
+    const message = history[index];
+    if (message.role !== "assistant" || selectedIds.has(message.id) || !message.storySummary) continue;
+    const compact = compactStorySummary(message.storySummary);
+    if (!compact) continue;
+    if (summaries.length >= MAX_PRIOR_STORY_SUMMARIES) break;
+    if (summaries.length > 0 && totalChars + compact.length > MAX_PRIOR_STORY_SUMMARY_CHARS) break;
+    summaries.push(compact);
+    totalChars += compact.length;
+  }
+
+  if (summaries.length === 0) return "";
+  return [
+    "<prior_story_summaries>",
+    "【较早剧情摘要】以下只用于延续共同经历、关系变化和人物状态，不是本轮逐字指令。",
+    ...summaries.reverse().map((summary, index) => `${index + 1}. ${summary}`),
+    "</prior_story_summaries>",
+  ].join("\n");
 }
 
 function resolveStoryConfigs(characterId: string): {
@@ -236,23 +285,25 @@ async function buildStoryPromptMessages(
 
   const userIdentity = resolveUserIdentity(characterId, "story");
   const selectedHistory = selectStoryContextHistory(history, contextMode);
+  const priorStorySummaryDigest = buildPriorStorySummaryDigest(history, selectedHistory, contextMode);
   const historyMessages = selectedHistory.map((message) => toHistoryMessage(message, contextExcludedTags));
   const memConfig = loadMemoryConfig();
   const { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(characterId, "story", {
     userName: userIdentity?.name ?? "用户",
     userIdentityId: userIdentity?.id,
     history: historyMessages,
-    excludeMainlineTimeline: canonMode === "parallel",
+    // Parallel stories still need the established voices, intimacy and shared
+    // emotional history. The canon boundary below marks reality data as
+    // characterization reference rather than literal AU facts.
+    excludeMainlineTimeline: false,
   });
 
   const storyActivationContext = historyMessages.slice(-10).map(message => message.content).join("\n");
-  const activationContext = [wbActivationContext, storyActivationContext].filter(Boolean).join("\n");
-  const [memories, coreMemories] = canonMode === "parallel"
-    ? [null, null]
-    : await Promise.all([
-      retrieveMemoriesForPrompt(characterId, activationContext, memConfig, userIdentity?.id).catch(() => null),
-      retrieveCoreMemoriesForPrompt(characterId, memConfig, userIdentity?.id).catch(() => null),
-    ]);
+  const activationContext = [wbActivationContext, priorStorySummaryDigest, storyActivationContext].filter(Boolean).join("\n");
+  const [memories, coreMemories] = await Promise.all([
+    retrieveMemoriesForPrompt(characterId, activationContext, memConfig, userIdentity?.id).catch(() => null),
+    retrieveCoreMemoriesForPrompt(characterId, memConfig, userIdentity?.id).catch(() => null),
+  ]);
 
   const now = new Date();
 
@@ -273,14 +324,23 @@ async function buildStoryPromptMessages(
     unifiedRecentItems,
   });
 
+  if (priorStorySummaryDigest) {
+    messages.push({
+      role: "system",
+      content: priorStorySummaryDigest,
+      _debugMeta: { marker: "priorStorySummaries", depth: 0, order: Number.MAX_SAFE_INTEGER - 1 },
+    });
+  }
+
   messages.push({
     role: "system",
     content: canonMode === "parallel"
       ? [
         "<story_canon_boundary>",
         "【剧情归属：平行世界】这是与现实主线完全隔离的独立故事线。",
-        "只把当前剧情会话内已经发生的内容当作连续事实；不得把现实聊天、朋友圈、日记、日程、主线剧情或长期/核心记忆偷渡为本世界已发生事实。",
-        "角色的基础人设、性格和已启用世界书仍然有效；除非本会话明确改写背景，不得用‘平行世界’作为 OOC 理由。",
+        "现实聊天、朋友圈、日记及长期/核心记忆仅作为角色性格、说话习惯、亲密程度、情感逻辑与两人相处质感的参考。",
+        "不得把参考资料中的现实身份、地点、职业、日程或具体事件直接偷渡为本世界已发生事实；本平行剧情明确建立的事实与较早剧情摘要才属于本世界连续经历。",
+        "角色的基础人设、性格和已启用世界书仍然有效；除非本会话明确改写背景，不得用‘平行世界’作为失忆、疏离或 OOC 的理由。",
         "本故事不会让现实主线中的角色或用户凭空知情，也不得暗示本段必然发生在现实中。",
         "</story_canon_boundary>",
       ].join("\n")
