@@ -19,7 +19,13 @@ import { buildCalendarScheduleMarker, getCurrentCalendarScheduleForPrompt } from
 import { getWeekStartIso } from "./calendar-utils";
 import { parseStoryResponse } from "./story-parser";
 import { STORY_PARSER_VERSION } from "./story-parser";
-import { loadStoryMessages, replaceStoryMessages, type StoryCanonMode, type StoryMessage } from "./story-storage";
+import {
+  loadStoryMessages,
+  replaceStoryMessages,
+  type StoryCanonMode,
+  type StoryContextMode,
+  type StoryMessage,
+} from "./story-storage";
 import type { ChatMessage } from "./chat-storage";
 import { MacroEngine } from "./macro-engine";
 
@@ -66,6 +72,30 @@ function toHistoryMessage(message: StoryMessage, contextExcludedTags?: string): 
     status: "sent",
     createdAt: message.createdAt,
   };
+}
+
+/**
+ * Story sessions can contain many complete long-form extras. Sending every old
+ * 8k chapter again quickly creates an enormous request, so each session chooses
+ * an explicit history window. Stored system rows are generation errors/notices,
+ * never story canon, and are always excluded from the next prompt.
+ */
+export function selectStoryContextHistory(
+  history: StoryMessage[],
+  contextMode: StoryContextMode = "recent4",
+): StoryMessage[] {
+  const canonHistory = history.filter((message) => message.role !== "system");
+  if (contextMode === "full") return canonHistory;
+
+  const userIndices: number[] = [];
+  canonHistory.forEach((message, index) => {
+    if (message.role === "user") userIndices.push(index);
+  });
+  if (userIndices.length === 0) return [];
+
+  const retainedUserTurns = contextMode === "single" ? 1 : 4;
+  const firstRetainedUser = userIndices[Math.max(0, userIndices.length - retainedUserTurns)];
+  return canonHistory.slice(firstRetainedUser);
 }
 
 function resolveStoryConfigs(characterId: string): {
@@ -136,7 +166,13 @@ export function getStoryRenderSignature(characterId: string): { regexSignature: 
 export async function generateStoryCompletion(
   characterId: string,
   history: StoryMessage[],
-  options?: { sessionFoldTags?: string; sessionContextExcludedTags?: string; canonMode?: StoryCanonMode; signal?: AbortSignal },
+  options?: {
+    sessionFoldTags?: string;
+    sessionContextExcludedTags?: string;
+    sessionContextMode?: StoryContextMode;
+    canonMode?: StoryCanonMode;
+    signal?: AbortSignal;
+  },
 ): Promise<StoryGenerationResult> {
   const character = loadCharacters().find((item) => item.id === characterId);
   if (!character) {
@@ -154,6 +190,7 @@ export async function generateStoryCompletion(
     worldBooks,
     effectiveContextExcludedTags,
     options?.canonMode ?? "mainline",
+    options?.sessionContextMode ?? "recent4",
   );
 
   const userIdentity = resolveUserIdentity(characterId, "story");
@@ -190,6 +227,7 @@ async function buildStoryPromptMessages(
   worldBooks: WorldBookConfig[],
   contextExcludedTags: string = DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS,
   canonMode: StoryCanonMode = "mainline",
+  contextMode: StoryContextMode = "recent4",
 ): Promise<LLMMessage[]> {
   const character = loadCharacters().find((item) => item.id === characterId);
   if (!character) {
@@ -197,7 +235,8 @@ async function buildStoryPromptMessages(
   }
 
   const userIdentity = resolveUserIdentity(characterId, "story");
-  const historyMessages = history.map((message) => toHistoryMessage(message, contextExcludedTags));
+  const selectedHistory = selectStoryContextHistory(history, contextMode);
+  const historyMessages = selectedHistory.map((message) => toHistoryMessage(message, contextExcludedTags));
   const memConfig = loadMemoryConfig();
   const { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(characterId, "story", {
     userName: userIdentity?.name ?? "用户",
@@ -260,7 +299,11 @@ async function buildStoryPromptMessages(
 export async function previewStoryPromptPayload(
   characterId: string,
   history: StoryMessage[],
-  options?: { sessionContextExcludedTags?: string; canonMode?: StoryCanonMode },
+  options?: {
+    sessionContextExcludedTags?: string;
+    sessionContextMode?: StoryContextMode;
+    canonMode?: StoryCanonMode;
+  },
 ): Promise<StoryPreviewResult> {
   const character = loadCharacters().find((item) => item.id === characterId);
   if (!character) {
@@ -276,6 +319,7 @@ export async function previewStoryPromptPayload(
     worldBooks,
     effectiveContextExcludedTags,
     options?.canonMode ?? "mainline",
+    options?.sessionContextMode ?? "recent4",
   );
   return {
     messages: previewMessagesForApi(apiConfig, preset, llmMessages),

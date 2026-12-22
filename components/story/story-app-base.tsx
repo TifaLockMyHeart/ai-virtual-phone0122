@@ -57,6 +57,7 @@ import {
   deleteStoryMessagesFrom,
   editStoryMessage,
   type StoryCanonMode,
+  type StoryContextMode,
   type StoryMessage,
   type StorySession,
   transferStorySessionUserIdentity,
@@ -680,6 +681,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       const result = await generateStoryCompletion(characterId, historyForGeneration, {
         sessionFoldTags: currentSession?.foldTags,
         sessionContextExcludedTags: currentSession?.contextExcludedTags,
+        sessionContextMode: currentSession?.contextMode,
         canonMode,
         signal: generationRun.controller.signal,
       });
@@ -890,6 +892,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       const result = await generateStoryCompletion(characterId, contextMessages, {
         sessionFoldTags: currentSession?.foldTags,
         sessionContextExcludedTags: currentSession?.contextExcludedTags,
+        sessionContextMode: currentSession?.contextMode,
         canonMode,
         signal: generationRun.controller.signal,
       });
@@ -1045,6 +1048,39 @@ export function StoryApp({ onClose }: StoryAppProps) {
 
         <div className="story-drawer-section">
           <div className="story-drawer-eyebrow">显示选项</div>
+          <div style={{ padding: "10px 0", borderBottom: "1px solid var(--c-story-drawer-border, rgba(124, 104, 68, 0.08))" }}>
+            <label style={{ fontSize: "calc(13px*var(--app-text-scale,1))", color: "var(--c-story-sub, rgba(95, 82, 61, 0.72))", display: "block", marginBottom: 8 }}>
+              上下文读取
+            </label>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 6 }}>
+              {([
+                ["single", "独立番外"],
+                ["recent4", "连续剧情"],
+                ["full", "完整历史"],
+              ] as const satisfies readonly (readonly [StoryContextMode, string])[]).map(([mode, label]) => {
+                const active = currentSession.contextMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    className="story-tool-btn"
+                    data-active={active ? "true" : undefined}
+                    style={active ? { fontWeight: 700, boxShadow: "inset 0 0 0 1px currentColor" } : undefined}
+                    onClick={() => applySessionUpdates({ contextMode: mode })}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ fontSize: "calc(11px*var(--app-text-scale,1))", marginTop: 6, lineHeight: 1.6, color: "var(--c-story-sub, rgba(95, 82, 61, 0.72))" }}>
+              {currentSession.contextMode === "single"
+                ? "只读取本次指令，适合彼此独立的完整番外。"
+                : currentSession.contextMode === "full"
+                  ? "读取全部剧情历史；长篇积累后可能导致请求失败。"
+                  : "读取最近四轮剧情，适合连续番外与分段续写。"}
+            </div>
+          </div>
           <div style={{ padding: "10px 0", borderBottom: "1px solid var(--c-story-drawer-border, rgba(124, 104, 68, 0.08))" }}>
             <label style={{ fontSize: "calc(13px*var(--app-text-scale,1))", color: "var(--c-story-sub, rgba(95, 82, 61, 0.72))", display: "block", marginBottom: 6 }}>
               折叠标签

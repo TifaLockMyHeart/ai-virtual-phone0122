@@ -444,6 +444,7 @@ export function DebugPromptPanel() {
             const history = session ? loadStoryMessages(session.id) : [];
             const result = await previewStoryPromptPayload(storyCharacterId, history, {
                 sessionContextExcludedTags: session?.contextExcludedTags,
+                sessionContextMode: session?.contextMode,
                 canonMode: session?.canonMode ?? "mainline",
             });
             setStoryResult(result);

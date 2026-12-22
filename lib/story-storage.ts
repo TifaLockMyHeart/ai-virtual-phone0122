@@ -11,6 +11,7 @@ export type StoryUiPrefs = {
 };
 
 export type StoryCanonMode = "mainline" | "parallel";
+export type StoryContextMode = "single" | "recent4" | "full";
 
 export type StorySession = {
   id: string;
@@ -18,6 +19,8 @@ export type StorySession = {
   userIdentityId: string;
   characterId: string;
   canonMode: StoryCanonMode;
+  /** How much of this story session is sent back to the model on each generation. */
+  contextMode: StoryContextMode;
   title?: string;
   updatedAt: string;
   customCSS?: string;
@@ -116,10 +119,14 @@ function normalizeStorySessions(sessions: StorySession[]): { items: StorySession
     }
     const userIdentityId = resolveStoredStoryUserIdentityId(session.userIdentityId);
     const canonMode: StoryCanonMode = session.canonMode === "parallel" ? "parallel" : "mainline";
+    const contextMode: StoryContextMode = session.contextMode === "single" || session.contextMode === "full"
+      ? session.contextMode
+      : "recent4";
     const item = id === session.id && characterId === session.characterId
       && userIdentityId === session.userIdentityId && canonMode === session.canonMode
+      && contextMode === session.contextMode
       ? session
-      : { ...session, id, userIdentityId, characterId, canonMode };
+      : { ...session, id, userIdentityId, characterId, canonMode, contextMode };
     const scopeKey = `${userIdentityId}:${characterId}:${canonMode}`;
     const existingIndex = indexByScope.get(scopeKey);
     if (existingIndex === undefined) {
@@ -192,6 +199,7 @@ export function createOrGetStorySession(
     userIdentityId,
     characterId,
     canonMode,
+    contextMode: "recent4",
     updatedAt: new Date().toISOString(),
     uiPrefs: {},
   };
